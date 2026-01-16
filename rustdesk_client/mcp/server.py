@@ -3,8 +3,9 @@
 This server exposes all RustDesk client functionality as MCP tools:
 - Connection management (IP-based and ID-based)
 - Mouse control (movement, clicks, scrolling)
-- Keyboard input (typing, hotkeys, special keys)
+- Keyboard input (typing, hotkeys, special keys, key sequences)
 - Screen capture
+- File operations (list, send, receive, create, remove)
 - Peer discovery
 """
 
@@ -25,7 +26,7 @@ MCP_PORT = int(os.getenv("MCP_PORT", "8000"))
 # Create FastMCP server
 mcp = FastMCP(
     "rustdesk",
-    instructions="RustDesk remote desktop control server. Connect to remote desktops and control mouse, keyboard, and capture screens.",
+    instructions="RustDesk remote desktop control server. Connect to remote desktops and control mouse, keyboard, capture screens, and manage files.",
     host=MCP_HOST,
     port=MCP_PORT,
 )
@@ -590,6 +591,42 @@ async def keyboard_hotkey(keys: str) -> str:
         return f"Pressed hotkey: {keys}"
     except Exception as e:
         return f"Failed to press hotkey: {e}"
+
+
+@mcp.tool()
+async def keyboard_hotkey_string(sequence: str) -> str:
+    """Press a key combination from a string format with smart key name parsing.
+
+    Supports common keyboard shortcut formats with aliases.
+    Examples: "Ctrl+C", "Control+Shift+M", "Alt+F4", "Cmd+C" (Mac-style)
+
+    Supported modifier aliases:
+    - Ctrl, Control -> Control
+    - Shift -> Shift
+    - Alt, Option -> Alt
+    - Meta, Win, Cmd -> Meta
+
+    Supported special key aliases:
+    - Esc -> Escape, Del -> Delete, Ins -> Insert
+    - PgUp -> PageUp, PgDn -> PageDown
+    - Enter, Return -> Enter
+    - Space -> Space, Tab -> Tab
+    - Backspace, Bspc -> Backspace
+
+    Args:
+        sequence: Key combination string (e.g., "Ctrl+Shift+M", "Alt+F4", "Cmd+C")
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.hotkey_string(sequence)
+        return f"Pressed hotkey sequence: {sequence}"
+    except Exception as e:
+        return f"Failed to press hotkey sequence: {e}"
 
 
 @mcp.tool()
@@ -1234,6 +1271,153 @@ async def screen_get_display_count() -> str:
             return f"Remote host has {count} display(s)"
     except Exception as e:
         return f"Failed to get display count: {e}"
+
+
+# =============================================================================
+# FILE OPERATIONS TOOLS
+# =============================================================================
+
+@mcp.tool()
+async def file_list_files(path: str = "/", include_hidden: bool = False) -> str:
+    """List files and directories in a remote path.
+
+    Args:
+        path: Remote path to list (default: "/")
+        include_hidden: Whether to include hidden files (default: False)
+
+    Returns:
+        JSON string with file entries or error message
+    """
+    if not _ensure_connected():
+        return json.dumps({"success": False, "error": "Not connected to any host"})
+
+    try:
+        entries = await _active_client.file.list_files(path, include_hidden)
+
+        result = {
+            "success": True,
+            "path": path,
+            "count": len(entries),
+            "entries": [
+                {
+                    "name": e.name,
+                    "type": "directory" if e.is_directory else "file",
+                    "size": e.size,
+                    "hidden": e.is_hidden,
+                    "modified_time": e.modified_time,
+                }
+                for e in entries
+            ]
+        }
+        return json.dumps(result)
+    except Exception as e:
+        return json.dumps({"success": False, "error": str(e)})
+
+
+@mcp.tool()
+async def file_send_file(local_path: str, remote_path: str) -> str:
+    """Send a local file to the remote host.
+
+    Args:
+        local_path: Local file path to send
+        remote_path: Remote destination path
+
+    Returns:
+        Confirmation message or error
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.file.send_file(local_path, remote_path)
+        return f"File sent successfully: {local_path} -> {remote_path}"
+    except FileNotFoundError as e:
+        return f"Local file not found: {e}"
+    except Exception as e:
+        return f"Failed to send file: {e}"
+
+
+@mcp.tool()
+async def file_receive_file(remote_path: str, local_path: str) -> str:
+    """Receive a file from the remote host.
+
+    Args:
+        remote_path: Remote file path to receive
+        local_path: Local destination path
+
+    Returns:
+        Confirmation message or error
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.file.receive_file(remote_path, local_path)
+        return f"File received successfully: {remote_path} -> {local_path}"
+    except Exception as e:
+        return f"Failed to receive file: {e}"
+
+
+@mcp.tool()
+async def file_create_directory(path: str) -> str:
+    """Create a directory on the remote host.
+
+    Args:
+        path: Remote directory path to create
+
+    Returns:
+        Confirmation message or error
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.file.create_directory(path)
+        return f"Directory created: {path}"
+    except Exception as e:
+        return f"Failed to create directory: {e}"
+
+
+@mcp.tool()
+async def file_remove_file(path: str) -> str:
+    """Remove a file from the remote host.
+
+    Args:
+        path: Remote file path to remove
+
+    Returns:
+        Confirmation message or error
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.file.remove_file(path)
+        return f"File removed: {path}"
+    except Exception as e:
+        return f"Failed to remove file: {e}"
+
+
+@mcp.tool()
+async def file_remove_directory(path: str, recursive: bool = False) -> str:
+    """Remove a directory from the remote host.
+
+    Args:
+        path: Remote directory path to remove
+        recursive: Whether to remove recursively (default: False)
+
+    Returns:
+        Confirmation message or error
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.file.remove_directory(path, recursive)
+        mode = "recursively" if recursive else ""
+        return f"Directory removed {mode}: {path}"
+    except Exception as e:
+        return f"Failed to remove directory: {e}"
 
 
 # =============================================================================
