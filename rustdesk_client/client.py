@@ -14,6 +14,7 @@ import websockets
 from rustdesk_client.mouse import MouseController
 from rustdesk_client.keyboard import KeyboardController
 from rustdesk_client.screen import ScreenCapture
+from rustdesk_client.file import FileController
 from rustdesk_client.protocol import MouseEvent, KeyEvent, FrameRequest
 
 # Configure logging
@@ -37,7 +38,7 @@ class RustDeskClient:
     """Main client for connecting to and controlling a RustDesk host.
 
     This class handles the connection to a RustDesk server and provides
-    access to mouse, keyboard, and screen capture functionality.
+    access to mouse, keyboard, screen capture, and file operations.
 
     Example:
         >>> async with RustDeskClient.connect(host="192.168.1.100", password="pass123") as client:
@@ -53,6 +54,17 @@ class RustDeskClient:
         ...
         ...     # Type text
         ...     await client.keyboard.type("Hello, World!")
+        ...
+        ...     # Send a key sequence
+        ...     await client.keyboard.hotkey_string("Ctrl+Shift+M")
+        ...
+        ...     # List files
+        ...     entries = await client.file.list_files("/home/user/Documents")
+        ...     for entry in entries:
+        ...         print(f"{entry.name} ({'DIR' if entry.is_directory else 'FILE'})")
+        ...
+        ...     # Send a file
+        ...     await client.file.send_file("./local.txt", "/home/user/remote.txt")
     """
 
     def __init__(
@@ -84,6 +96,7 @@ class RustDeskClient:
         self._mouse: Optional[MouseController] = None
         self._keyboard: Optional[KeyboardController] = None
         self._screen: Optional[ScreenCapture] = None
+        self._file: Optional[FileController] = None
 
     @classmethod
     async def connect(
@@ -163,10 +176,11 @@ class RustDeskClient:
             raise PermissionError(f"Authentication failed: {response.get('message')}")
 
     def _init_controllers(self) -> None:
-        """Initialize the mouse, keyboard, and screen controllers."""
+        """Initialize the mouse, keyboard, screen, and file controllers."""
         self._mouse = MouseController(self._send_mouse_event)
         self._keyboard = KeyboardController(self._send_key_event)
         self._screen = ScreenCapture(self._request_frame)
+        self._file = FileController(self._send_message, self._wait_for_response)
 
     async def _send_mouse_event(self, event: MouseEvent) -> None:
         """Send a mouse event to the host.
@@ -343,6 +357,20 @@ class RustDeskClient:
         if not self._screen:
             raise ConnectionError("Not connected to RustDesk host")
         return self._screen
+
+    @property
+    def file(self) -> FileController:
+        """Get the file operations controller.
+
+        Returns:
+            FileController instance
+
+        Raises:
+            ConnectionError: If not connected
+        """
+        if not self._file:
+            raise ConnectionError("Not connected to RustDesk host")
+        return self._file
 
     @property
     def is_connected(self) -> bool:
