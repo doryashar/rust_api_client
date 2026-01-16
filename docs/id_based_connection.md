@@ -54,7 +54,7 @@ async def main():
     async with await RustDeskIDClient.connect(
         peer_id="1900048422",
         password="retwej",
-        rendezvous_server="rustdesk-hbbs.cap.yashar.us",
+        rendezvous_server="rustdesk-hbbs.relaydomain.com",
         licence_key=""  # Empty for public servers, or server's public key for private servers
     ) as client:
         # Move mouse
@@ -97,7 +97,7 @@ cat ~/id_ed25519.pub
 You can find your rendezvous server configuration in `~/.config/rustdesk/RustDesk2.toml`:
 
 ```toml
-rendezvous_server = 'rustdesk-hbbs.cap.yashar.us:21116'
+rendezvous_server = 'rustdesk-hbbs.relaydomain.com:21116'
 ```
 
 #### Using Public RustDesk Servers

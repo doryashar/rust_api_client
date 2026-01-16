@@ -2,7 +2,7 @@
 
 ## Overview
 
-If you're using a custom RustDesk server (like `rustdesk-hbbs.cap.yashar.us`), you may need to provide a license key for authentication. This document explains how to get and use it.
+If you're using a custom RustDesk server (like `rustdesk-hbbs.relaydomain.com`), you may need to provide a license key for authentication. This document explains how to get and use it.
 
 ## What is the License Key?
 
@@ -16,7 +16,7 @@ SSH into your RustDesk server and get the public key:
 
 ```bash
 # SSH to your server
-ssh user@rustdesk-hbbs.cap.yashar.us
+ssh user@rustdesk-hbbs.relaydomain.com
 
 # Get the public key
 cat ~/id_ed25519.pub
@@ -61,8 +61,8 @@ from rustdesk_client import RustDeskIDClient
 async def main():
     async with await RustDeskIDClient.connect(
         peer_id="1900048422",
-        password="W3lcome!!",
-        rendezvous_server="rustdesk-hbbs.cap.yashar.us",
+        password="gjhkytuj",
+        rendezvous_server="rustdesk-hbbs.relaydomain.com",
         licence_key="YOUR_SERVER_PUBLIC_KEY_HERE"  # ← Add your key here
     ) as client:
         print("✓ Connected!")
@@ -78,8 +78,8 @@ Edit `tests/test_id_connection.py`:
 ```python
 # Test configuration
 PEER_ID = "1900048422"
-PASSWORD = "W3lcome!!"
-RENDEZVOUS_SERVER = "rustdesk-hbbs.cap.yashar.us"
+PASSWORD = "gfd43fs"
+RENDEZVOUS_SERVER = "rustdesk-hbbs.relaydomain.com"
 LICENCE_KEY = "AAAAC3NzaC1lZDI1NTE5AAAAIBg8fQVz..."  # ← Your key
 ```
 
@@ -102,7 +102,7 @@ from rustdesk_client.rendezvous_client import RendezvousClient
 
 async def test_key():
     async with RendezvousClient(
-        "rustdesk-hbbs.cap.yashar.us",
+        "rustdesk-hbbs.relaydomain.com",
         21116,
         use_tcp=False,
         licence_key="YOUR_KEY_HERE",
@@ -201,7 +201,7 @@ licence_key = "AAAAC3NzaC1lZDI1NTE5AAAAIBg8fQVz..."  # Single line, no spaces
 ```python
 async with await RustDeskIDClient.connect(
     peer_id="1900048422",
-    password="W3lcome!!",
+    password="gfd43fs",
     rendezvous_server="rs-ny.rustdesk.com",
     licence_key=""  # Empty for public servers
 ) as client:
@@ -213,8 +213,8 @@ async with await RustDeskIDClient.connect(
 ```python
 async with await RustDeskIDClient.connect(
     peer_id="1900048422",
-    password="W3lcome!!",
-    rendezvous_server="rustdesk-hbbs.cap.yashar.us",
+    password="gfd43fs",
+    rendezvous_server="rustdesk-hbbs.relaydomain.com",
     licence_key="AAAAC3NzaC1lZDI1NTE5AAAAIBg8fQVz..."
 ) as client:
     print("Connected!")
@@ -229,8 +229,8 @@ LICENCE_KEY = os.getenv("RUSTDESK_LICENSE_KEY", "")
 
 async with await RustDeskIDClient.connect(
     peer_id="1900048422",
-    password="W3lcome!!",
-    rendezvous_server="rustdesk-hbbs.cap.yashar.us",
+    password="gfd43fs",
+    rendezvous_server="rustdesk-hbbs.relaydomain.com",
     licence_key=LICENCE_KEY
 ) as client:
     print("Connected!")
