@@ -4,6 +4,7 @@ Provides methods for sending keyboard events including key presses,
 holds, releases, and text input.
 """
 
+import re
 from typing import Optional
 
 from rustdesk_client.protocol import (
@@ -133,6 +134,105 @@ class KeyboardController:
         # Release in reverse order
         for key in reversed(keys):
             await self.release(key)
+
+    # Key sequence aliases for parsing string sequences
+    _KEY_ALIASES: dict[str, str] = {
+        "ctrl": "Control",
+        "control": "Control",
+        "shift": "Shift",
+        "alt": "Alt",
+        "meta": "Meta",
+        "cmd": "Meta",
+        "win": "Meta",
+        "option": "Alt",
+        "del": "Delete",
+        "esc": "Escape",
+        "ins": "Insert",
+        "pgup": "PageUp",
+        "pgdn": "PageDown",
+        "pagedown": "PageDown",
+        "home": "Home",
+        "end": "End",
+        "tab": "Tab",
+        "enter": "Enter",
+        "return": "Enter",
+        "space": "Space",
+        "backspace": "Backspace",
+        "bspc": "Backspace",
+        "caps": "CapsLock",
+        "numlock": "NumLock",
+    }
+
+    async def hotkey_string(self, sequence: str) -> None:
+        """Press a key combination from a string format.
+
+        Supports common keyboard shortcut formats like:
+        - "Ctrl+C"
+        - "Control+Shift+M"
+        - "Alt+F4"
+        - "Ctrl+Shift+T"
+        - "Cmd+C" (Mac-style)
+
+        Modifiers are pressed in order and released in reverse.
+
+        Args:
+            sequence: Key combination string (e.g., "Ctrl+Shift+M")
+
+        Example:
+            >>> await keyboard.hotkey_string("Ctrl+C")  # Copy
+            >>> await keyboard.hotkey_string("Control+Shift+M")  # Mute in some apps
+            >>> await keyboard.hotkey_string("Alt+F4")  # Close window
+        """
+        # Split by + and parse each key
+        parts = [part.strip() for part in sequence.split("+")]
+        keys: list[str] = []
+
+        for part in parts:
+            key = self._parse_key_name(part)
+            if key:
+                keys.append(key)
+
+        if keys:
+            await self.hotkey(*keys)
+
+    def _parse_key_name(self, key: str) -> Optional[str]:
+        """Parse a key name from various formats.
+
+        Args:
+            key: Raw key name string
+
+        Returns:
+            Normalized key name or None if invalid
+        """
+        if not key:
+            return None
+
+        # Convert to lowercase for case-insensitive matching
+        key_lower = key.lower()
+
+        # Check aliases first
+        if key_lower in self._KEY_ALIASES:
+            return self._KEY_ALIASES[key_lower]
+
+        # Check for function keys (F1-F12)
+        if re.match(r"^f\d{1,2}$", key_lower):
+            return key.upper()
+
+        # Check for arrow keys
+        if key_lower in ("up", "down", "left", "right"):
+            return key_lower.capitalize()
+
+        # Single character keys
+        if len(key) == 1:
+            return key
+
+        # Already a proper key name (case-insensitive check against protocol)
+        from rustdesk_client.protocol import KEY_MAP
+        for key_val, key_name in KEY_MAP.items():
+            if key_name.lower() == key_lower:
+                return key_name
+
+        return None
 
     async def press_with_modifier(
         self, modifier: str, key: str
