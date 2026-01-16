@@ -239,7 +239,6 @@ Full documentation is available in the [docs](./docs) directory:
 - [Protocol](./docs/protocol.md) - RustDesk protocol implementation details
 - [License Key Setup](./docs/LICENSE_KEY_SETUP.md) - Private server configuration
 - [Relay Connection](./docs/RELAY_CONNECTION.md) - Relay server connection details
-- [Private Server Setup](./docs/private_server_screenshot.md) - Private server configuration
 
 ---
 

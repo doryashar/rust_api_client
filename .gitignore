@@ -46,3 +46,6 @@ htmlcov/
 *.tmp
 tmp/
 .DS_Store
+
+# Git worktrees
+.worktrees/
