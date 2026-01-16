@@ -1,0 +1,1063 @@
+"""RustDesk MCP Server - Model Context Protocol server for RustDesk remote desktop control.
+
+This server exposes all RustDesk client functionality as MCP tools:
+- Connection management (IP-based and ID-based)
+- Mouse control (movement, clicks, scrolling)
+- Keyboard input (typing, hotkeys, special keys)
+- Screen capture
+- Peer discovery
+"""
+
+import asyncio
+import os
+from typing import Optional
+
+from mcp.server.fastmcp import FastMCP
+
+from rustdesk_client import RustDeskClient, RustDeskIDClient, RendezvousClient
+from rustdesk_client.protocol import MouseButton
+
+# Get configuration from environment variables
+MCP_HOST = os.getenv("MCP_HOST", "0.0.0.0")
+MCP_PORT = int(os.getenv("MCP_PORT", "8000"))
+
+# Create FastMCP server
+mcp = FastMCP(
+    "rustdesk",
+    instructions="RustDesk remote desktop control server. Connect to remote desktops and control mouse, keyboard, and capture screens.",
+    host=MCP_HOST,
+    port=MCP_PORT,
+)
+
+# Global state for active connection
+_active_client: Optional[RustDeskClient | RustDeskIDClient] = None
+_connection_type: Optional[str] = None  # "ip" or "id"
+
+
+# =============================================================================
+# CONNECTION MANAGEMENT TOOLS
+# =============================================================================
+
+@mcp.tool()
+async def connect_by_ip(host: str, password: str, port: int = 21114) -> str:
+    """Connect to a RustDesk host using IP address and password.
+
+    Args:
+        host: Host IP address or hostname (e.g., "192.168.1.100")
+        password: Connection password
+        port: Port number (default: 21114 for RustDesk API)
+
+    Returns:
+        Success message with connection details
+    """
+    global _active_client, _connection_type
+
+    # Disconnect existing connection if any
+    if _active_client is not None:
+        try:
+            await _active_client.close()
+        except Exception:
+            pass
+
+    try:
+        _active_client = await RustDeskClient.connect(
+            host=host,
+            password=password,
+            port=port
+        )
+        _connection_type = "ip"
+
+        if _active_client.is_authenticated:
+            return f"Successfully connected to {host}:{port} (IP connection)"
+        else:
+            return f"Connected to {host}:{port} but authentication may have failed"
+    except ConnectionError as e:
+        return f"Connection failed: {e}"
+    except PermissionError as e:
+        return f"Authentication failed: {e}"
+    except Exception as e:
+        return f"Unexpected error: {e}"
+
+
+@mcp.tool()
+async def connect_by_id(
+    peer_id: str,
+    password: str,
+    rendezvous_server: str = "rs-ny.rustdesk.com",
+    port: int = 21116,
+    licence_key: str = ""
+) -> str:
+    """Connect to a RustDesk peer using peer ID and password via rendezvous server.
+
+    Args:
+        peer_id: Target peer ID (e.g., "1900048422")
+        password: Connection password
+        rendezvous_server: Rendezvous server hostname (default: public RustDesk server)
+        port: Rendezvous server port (default: 21116)
+        licence_key: Server licence key for private servers (default: empty for public servers)
+
+    Returns:
+        Success message with connection details
+    """
+    global _active_client, _connection_type
+
+    # Disconnect existing connection if any
+    if _active_client is not None:
+        try:
+            await _active_client.close()
+        except Exception:
+            pass
+
+    try:
+        _active_client = await RustDeskIDClient.connect(
+            peer_id=peer_id,
+            password=password,
+            rendezvous_server=rendezvous_server,
+            rendezvous_port=port,
+            licence_key=licence_key
+        )
+        _connection_type = "id"
+
+        if _active_client.is_authenticated:
+            return f"Successfully connected to peer {peer_id} via {rendezvous_server} (ID connection)"
+        else:
+            return f"Connected to peer {peer_id} but authentication may have failed"
+    except ConnectionError as e:
+        return f"Connection failed: {e}"
+    except PermissionError as e:
+        return f"Authentication failed: {e}"
+    except Exception as e:
+        return f"Unexpected error: {e}"
+
+
+@mcp.tool()
+async def disconnect() -> str:
+    """Disconnect from the current RustDesk session.
+
+    Returns:
+        Confirmation message
+    """
+    global _active_client, _connection_type
+
+    if _active_client is None:
+        return "No active connection to disconnect"
+
+    try:
+        await _active_client.close()
+        conn_type = _connection_type
+        _active_client = None
+        _connection_type = None
+        return f"Disconnected ({conn_type} connection closed)"
+    except Exception as e:
+        return f"Error during disconnect: {e}"
+
+
+@mcp.tool()
+async def connection_status() -> str:
+    """Get the current connection status.
+
+    Returns:
+        Connection status information including type and authentication state
+    """
+    global _active_client, _connection_type
+
+    if _active_client is None:
+        return "Not connected"
+
+    conn_type = _connection_type or "unknown"
+    connected = _active_client.is_connected
+    authenticated = _active_client.is_authenticated
+
+    return f"Connection type: {conn_type}, Connected: {connected}, Authenticated: {authenticated}"
+
+
+@mcp.tool()
+async def check_peer_online(peer_id: str, rendezvous_server: str = "rs-ny.rustdesk.com", port: int = 21116) -> str:
+    """Check if a RustDesk peer is online via the rendezvous server.
+
+    Args:
+        peer_id: Target peer ID to check
+        rendezvous_server: Rendezvous server hostname
+        port: Rendezvous server port (default: 21116)
+
+    Returns:
+        Online status of the peer
+    """
+    try:
+        async with RendezvousClient(rendezvous_server, port) as rendezvous:
+            online = await rendezvous.check_peer_online(peer_id)
+            return f"Peer {peer_id} is {'online' if online else 'offline'}"
+    except Exception as e:
+        return f"Failed to check peer status: {e}"
+
+
+# =============================================================================
+# MOUSE CONTROL TOOLS
+# =============================================================================
+
+def _ensure_connected() -> bool:
+    """Check if connected to a RustDesk host."""
+    return _active_client is not None and _active_client.is_connected
+
+
+@mcp.tool()
+async def mouse_move_to(x: int, y: int) -> str:
+    """Move the mouse cursor to the specified absolute position on the remote screen.
+
+    Args:
+        x: X coordinate (pixels from left)
+        y: Y coordinate (pixels from top)
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.mouse.move_to(x, y)
+        return f"Mouse moved to ({x}, {y})"
+    except Exception as e:
+        return f"Failed to move mouse: {e}"
+
+
+@mcp.tool()
+async def mouse_move_relative(dx: int, dy: int) -> str:
+    """Move the mouse cursor relative to the current position.
+
+    Args:
+        dx: Change in X coordinate (positive = right, negative = left)
+        dy: Change in Y coordinate (positive = down, negative = up)
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.mouse.move_relative(dx, dy)
+        return f"Mouse moved by ({dx}, {dy})"
+    except Exception as e:
+        return f"Failed to move mouse: {e}"
+
+
+@mcp.tool()
+async def mouse_click(button: str = "left", count: int = 1) -> str:
+    """Click a mouse button one or more times.
+
+    Args:
+        button: Button to click - "left", "right", "middle", "back", or "forward" (default: "left")
+        count: Number of clicks (default: 1, use 2 for double-click)
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    button_map = {
+        "left": MouseButton.LEFT,
+        "right": MouseButton.RIGHT,
+        "middle": MouseButton.MIDDLE,
+        "back": MouseButton.BACK,
+        "forward": MouseButton.FORWARD,
+    }
+
+    if button.lower() not in button_map:
+        return f"Invalid button: {button}. Use: left, right, middle, back, or forward"
+
+    try:
+        await _active_client.mouse.click(button_map[button.lower()], count)
+        return f"Clicked {button} button {count} time(s)"
+    except Exception as e:
+        return f"Failed to click: {e}"
+
+
+@mcp.tool()
+async def mouse_left_click() -> str:
+    """Click the left mouse button once.
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.mouse.left_click()
+        return "Left clicked"
+    except Exception as e:
+        return f"Failed to left click: {e}"
+
+
+@mcp.tool()
+async def mouse_right_click() -> str:
+    """Click the right mouse button once.
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.mouse.right_click()
+        return "Right clicked"
+    except Exception as e:
+        return f"Failed to right click: {e}"
+
+
+@mcp.tool()
+async def mouse_middle_click() -> str:
+    """Click the middle mouse button once.
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.mouse.middle_click()
+        return "Middle clicked"
+    except Exception as e:
+        return f"Failed to middle click: {e}"
+
+
+@mcp.tool()
+async def mouse_press(button: str = "left") -> str:
+    """Press and hold a mouse button (without releasing).
+
+    Args:
+        button: Button to press - "left", "right", "middle", "back", or "forward" (default: "left")
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    button_map = {
+        "left": MouseButton.LEFT,
+        "right": MouseButton.RIGHT,
+        "middle": MouseButton.MIDDLE,
+        "back": MouseButton.BACK,
+        "forward": MouseButton.FORWARD,
+    }
+
+    if button.lower() not in button_map:
+        return f"Invalid button: {button}. Use: left, right, middle, back, or forward"
+
+    try:
+        await _active_client.mouse.press(button_map[button.lower()])
+        return f"Pressed {button} button (holding)"
+    except Exception as e:
+        return f"Failed to press button: {e}"
+
+
+@mcp.tool()
+async def mouse_release(button: str = "left") -> str:
+    """Release a currently pressed mouse button.
+
+    Args:
+        button: Button to release - "left", "right", "middle", "back", or "forward" (default: "left")
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    button_map = {
+        "left": MouseButton.LEFT,
+        "right": MouseButton.RIGHT,
+        "middle": MouseButton.MIDDLE,
+        "back": MouseButton.BACK,
+        "forward": MouseButton.FORWARD,
+    }
+
+    if button.lower() not in button_map:
+        return f"Invalid button: {button}. Use: left, right, middle, back, or forward"
+
+    try:
+        await _active_client.mouse.release(button_map[button.lower()])
+        return f"Released {button} button"
+    except Exception as e:
+        return f"Failed to release button: {e}"
+
+
+@mcp.tool()
+async def mouse_scroll(delta: int) -> str:
+    """Scroll the mouse wheel.
+
+    Args:
+        delta: Scroll amount (positive for up, negative for down)
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.mouse.scroll(delta)
+        direction = "up" if delta > 0 else "down"
+        return f"Scrolled {direction} by {abs(delta)}"
+    except Exception as e:
+        return f"Failed to scroll: {e}"
+
+
+@mcp.tool()
+async def mouse_scroll_up(amount: int = 1) -> str:
+    """Scroll the mouse wheel up.
+
+    Args:
+        amount: Number of scroll units (default: 1)
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.mouse.scroll_up(amount)
+        return f"Scrolled up {amount} unit(s)"
+    except Exception as e:
+        return f"Failed to scroll up: {e}"
+
+
+@mcp.tool()
+async def mouse_scroll_down(amount: int = 1) -> str:
+    """Scroll the mouse wheel down.
+
+    Args:
+        amount: Number of scroll units (default: 1)
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.mouse.scroll_down(amount)
+        return f"Scrolled down {amount} unit(s)"
+    except Exception as e:
+        return f"Failed to scroll down: {e}"
+
+
+@mcp.tool()
+async def mouse_get_position() -> str:
+    """Get the current mouse cursor position.
+
+    Returns:
+        Current mouse position as (x, y) coordinates
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        x, y = _active_client.mouse.position
+        return f"Mouse position: ({x}, {y})"
+    except Exception as e:
+        return f"Failed to get mouse position: {e}"
+
+
+@mcp.tool()
+async def mouse_release_all() -> str:
+    """Release all currently pressed mouse buttons.
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.mouse.release_all()
+        return "Released all mouse buttons"
+    except Exception as e:
+        return f"Failed to release all buttons: {e}"
+
+
+# =============================================================================
+# KEYBOARD INPUT TOOLS
+# =============================================================================
+
+@mcp.tool()
+async def keyboard_type(text: str, delay: float = 0.01) -> str:
+    """Type a string of text on the remote keyboard.
+
+    Args:
+        text: The text to type
+        delay: Delay between keystrokes in seconds (default: 0.01)
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.type(text, delay)
+        return f"Typed text: '{text}'"
+    except Exception as e:
+        return f"Failed to type text: {e}"
+
+
+@mcp.tool()
+async def keyboard_press(key: str) -> str:
+    """Press and hold a key (without releasing).
+
+    Args:
+        key: Key name (e.g., 'a', 'Enter', 'Control', 'F1', 'Shift')
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.press(key)
+        return f"Pressed key: {key}"
+    except Exception as e:
+        return f"Failed to press key: {e}"
+
+
+@mcp.tool()
+async def keyboard_release(key: str) -> str:
+    """Release a currently pressed key.
+
+    Args:
+        key: Key name (e.g., 'a', 'Enter', 'Control', 'F1', 'Shift')
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.release(key)
+        return f"Released key: {key}"
+    except Exception as e:
+        return f"Failed to release key: {e}"
+
+
+@mcp.tool()
+async def keyboard_click(key: str) -> str:
+    """Press and release a key (a complete key click).
+
+    Args:
+        key: Key name (e.g., 'a', 'Enter', 'Space', 'Tab')
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.click(key)
+        return f"Clicked key: {key}"
+    except Exception as e:
+        return f"Failed to click key: {e}"
+
+
+@mcp.tool()
+async def keyboard_hotkey(keys: str) -> str:
+    """Press a combination of keys (hotkey/shortcut).
+
+    Keys are pressed in order, then released in reverse order.
+    Example: "Control+c" for copy, "Alt+F4" to close window
+
+    Args:
+        keys: Key combination separated by '+' (e.g., "Control+c", "Alt+Tab", "Control+Shift+t")
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        key_list = [k.strip() for k in keys.split('+')]
+        await _active_client.keyboard.hotkey(*key_list)
+        return f"Pressed hotkey: {keys}"
+    except Exception as e:
+        return f"Failed to press hotkey: {e}"
+
+
+@mcp.tool()
+async def keyboard_press_enter() -> str:
+    """Press the Enter key.
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.press_enter()
+        return "Pressed Enter"
+    except Exception as e:
+        return f"Failed to press Enter: {e}"
+
+
+@mcp.tool()
+async def keyboard_press_tab() -> str:
+    """Press the Tab key.
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.press_tab()
+        return "Pressed Tab"
+    except Exception as e:
+        return f"Failed to press Tab: {e}"
+
+
+@mcp.tool()
+async def keyboard_press_escape() -> str:
+    """Press the Escape key.
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.press_escape()
+        return "Pressed Escape"
+    except Exception as e:
+        return f"Failed to press Escape: {e}"
+
+
+@mcp.tool()
+async def keyboard_press_space() -> str:
+    """Press the Space key.
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.press_space()
+        return "Pressed Space"
+    except Exception as e:
+        return f"Failed to press Space: {e}"
+
+
+@mcp.tool()
+async def keyboard_press_backspace() -> str:
+    """Press the Backspace key.
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.press_backspace()
+        return "Pressed Backspace"
+    except Exception as e:
+        return f"Failed to press Backspace: {e}"
+
+
+@mcp.tool()
+async def keyboard_press_delete() -> str:
+    """Press the Delete key.
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.press_delete()
+        return "Pressed Delete"
+    except Exception as e:
+        return f"Failed to press Delete: {e}"
+
+
+@mcp.tool()
+async def keyboard_arrow_up() -> str:
+    """Press the Up arrow key.
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.arrow_up()
+        return "Pressed Up arrow"
+    except Exception as e:
+        return f"Failed to press Up arrow: {e}"
+
+
+@mcp.tool()
+async def keyboard_arrow_down() -> str:
+    """Press the Down arrow key.
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.arrow_down()
+        return "Pressed Down arrow"
+    except Exception as e:
+        return f"Failed to press Down arrow: {e}"
+
+
+@mcp.tool()
+async def keyboard_arrow_left() -> str:
+    """Press the Left arrow key.
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.arrow_left()
+        return "Pressed Left arrow"
+    except Exception as e:
+        return f"Failed to press Left arrow: {e}"
+
+
+@mcp.tool()
+async def keyboard_arrow_right() -> str:
+    """Press the Right arrow key.
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.arrow_right()
+        return "Pressed Right arrow"
+    except Exception as e:
+        return f"Failed to press Right arrow: {e}"
+
+
+@mcp.tool()
+async def keyboard_press_function_key(number: int) -> str:
+    """Press a function key (F1-F12).
+
+    Args:
+        number: Function key number (1-12)
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    if not 1 <= number <= 12:
+        return "Invalid function key. Must be between 1 and 12"
+
+    try:
+        await _active_client.keyboard.press_function_key(number)
+        return f"Pressed F{number}"
+    except Exception as e:
+        return f"Failed to press F{number}: {e}"
+
+
+@mcp.tool()
+async def keyboard_copy() -> str:
+    """Send the copy shortcut (Ctrl+C).
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.copy()
+        return "Sent copy shortcut (Ctrl+C)"
+    except Exception as e:
+        return f"Failed to send copy: {e}"
+
+
+@mcp.tool()
+async def keyboard_paste() -> str:
+    """Send the paste shortcut (Ctrl+V).
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.paste()
+        return "Sent paste shortcut (Ctrl+V)"
+    except Exception as e:
+        return f"Failed to send paste: {e}"
+
+
+@mcp.tool()
+async def keyboard_cut() -> str:
+    """Send the cut shortcut (Ctrl+X).
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.cut()
+        return "Sent cut shortcut (Ctrl+X)"
+    except Exception as e:
+        return f"Failed to send cut: {e}"
+
+
+@mcp.tool()
+async def keyboard_select_all() -> str:
+    """Send the select all shortcut (Ctrl+A).
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.select_all()
+        return "Sent select all shortcut (Ctrl+A)"
+    except Exception as e:
+        return f"Failed to send select all: {e}"
+
+
+@mcp.tool()
+async def keyboard_undo() -> str:
+    """Send the undo shortcut (Ctrl+Z).
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.undo()
+        return "Sent undo shortcut (Ctrl+Z)"
+    except Exception as e:
+        return f"Failed to send undo: {e}"
+
+
+@mcp.tool()
+async def keyboard_redo() -> str:
+    """Send the redo shortcut (Ctrl+Y).
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.redo()
+        return "Sent redo shortcut (Ctrl+Y)"
+    except Exception as e:
+        return f"Failed to send redo: {e}"
+
+
+@mcp.tool()
+async def keyboard_release_all() -> str:
+    """Release all currently pressed keys.
+
+    Returns:
+        Confirmation message
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        await _active_client.keyboard.release_all()
+        return "Released all keyboard keys"
+    except Exception as e:
+        return f"Failed to release all keys: {e}"
+
+
+# =============================================================================
+# SCREEN CAPTURE TOOLS
+# =============================================================================
+
+@mcp.tool()
+async def screen_capture_to_file(
+    filename: str,
+    display_idx: int = -1,
+    width: int = 0,
+    height: int = 0,
+    quality: int = -1
+) -> str:
+    """Capture a screen frame and save it to a file.
+
+    Args:
+        filename: Output filename (e.g., "screenshot.png", "capture.jpg")
+        display_idx: Display index (-1 for primary, 0, 1, 2... for specific displays)
+        width: Requested width (0 for original resolution)
+        height: Requested height (0 for original resolution)
+        quality: Quality setting (0-100, -1 for default, applies to JPEG)
+
+    Returns:
+        Confirmation message with file path
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        if _connection_type == "id":
+            # For ID-based connections, use capture_screen and decode VP9 frames
+            import os
+            from PIL import Image
+            import av
+            import numpy as np
+
+            # Get display dimensions from peer info if available
+            capture_width = width if width > 0 else 1920
+            capture_height = height if height > 0 else 1080
+            if _active_client._peer_info and _active_client._peer_info.displays:
+                for display in _active_client._peer_info.displays:
+                    if display.width > 0 and display.height > 0:
+                        capture_width = display.width
+                        capture_height = display.height
+                        break
+
+            # Collect multiple frames to handle inter-frame compression
+            await asyncio.sleep(2)  # Collect frames for 2 seconds
+            all_frames = _active_client._video_frames
+
+            if not all_frames:
+                return "Failed to capture screen: No frames received from peer"
+
+            # Get all VP9 frames for decoding
+            all_vp9_data = []
+            frame_type = None
+            for f in all_frames:
+                ft = f.WhichOneof('union')
+                if ft:
+                    frame_type = ft
+                    data = _active_client.get_raw_frame_data(f)
+                    if data:
+                        all_vp9_data.append(data)
+
+            if not all_vp9_data:
+                return "Failed to capture screen: No decodable frames found"
+
+            # Decode VP9 frames as a stream
+            try:
+                codec = av.CodecContext.create('libvpx-vp9', 'r')
+                decoded_frame = None
+
+                for i, frame_data in enumerate(all_vp9_data):
+                    try:
+                        packet = av.Packet(frame_data)
+                        for f in codec.decode(packet):
+                            if f.width > 0 and f.height > 0:
+                                decoded_frame = f
+                                break
+                    except Exception:
+                        continue
+
+                    if decoded_frame is not None:
+                        break
+
+                if decoded_frame is None:
+                    return "Failed to capture screen: Could not decode VP9 frames"
+
+                # Convert to RGB and save
+                rgb_frame = decoded_frame.to_ndarray(format='rgb24')
+                img = Image.fromarray(rgb_frame)
+
+                # Determine format from filename
+                ext = os.path.splitext(filename)[1].lower()
+                if ext in ['.jpg', '.jpeg']:
+                    img.save(filename, 'JPEG', quality=quality if quality > 0 else 95)
+                elif ext == '.png':
+                    img.save(filename, 'PNG')
+                else:
+                    img.save(filename, 'PNG')
+
+                return f"Screenshot saved to {filename} ({img.width}x{img.height})"
+            except Exception as decode_error:
+                return f"Failed to capture screen: VP9 decoding failed - {decode_error}"
+        else:
+            # For IP-based connections, use the screen controller
+            await _active_client.screen.capture_to_file(
+                filename=filename,
+                display_idx=display_idx,
+                width=width,
+                height=height,
+                quality=quality
+            )
+            return f"Screenshot saved to {filename}"
+    except Exception as e:
+        return f"Failed to capture screen: {e}"
+
+
+@mcp.tool()
+async def screen_get_display_count() -> str:
+    """Get the number of displays available on the remote host.
+
+    Returns:
+        Number of available displays
+    """
+    if not _ensure_connected():
+        return "Not connected to any host"
+
+    try:
+        if _connection_type == "id":
+            # For ID-based connections, get display count from peer info
+            if _active_client._peer_info and _active_client._peer_info.displays:
+                count = len(_active_client._peer_info.displays)
+                return f"Remote host has {count} display(s)"
+            else:
+                return "Remote host has 1 display (default)"
+        else:
+            # For IP-based connections, use the screen controller
+            count = await _active_client.screen.get_display_count()
+            return f"Remote host has {count} display(s)"
+    except Exception as e:
+        return f"Failed to get display count: {e}"
+
+
+# =============================================================================
+# MAIN ENTRY POINT
+# =============================================================================
+
+def main():
+    """Run the MCP server."""
+    # Use SSE transport for HTTP-based communication (default for Docker deployments)
+    # Can be overridden with MCP_TRANSPORT environment variable
+    import os
+    transport = os.getenv("MCP_TRANSPORT", "sse")
+    mcp.run(transport=transport)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,28 @@
+# Dockerfile for RustDesk MCP Server
+FROM python:3.12-slim
+
+# Set working directory
+WORKDIR /app
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy project files
+COPY README.md /app/
+COPY rustdesk_client/ /app/rustdesk_client/
+COPY pyproject.toml /app/
+COPY protos/ /app/protos/
+
+# Install Python dependencies
+# First install the base package
+RUN pip install --no-cache-dir -e /app
+# Then install MCP-specific dependencies (including av for VP9 decoding and numpy)
+RUN pip install --no-cache-dir mcp av numpy
+
+# Expose MCP server port
+EXPOSE 8000
+
+# Set the default command to run the MCP server
+CMD ["python", "-m", "rustdesk_client.mcp.server"]

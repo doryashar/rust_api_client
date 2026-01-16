@@ -1,0 +1,12 @@
+# Requirements for RustDesk MCP Server
+# Install with: pip install -r mcp/requirements.txt
+
+# MCP SDK
+mcp>=1.0.0
+
+# Core RustDesk client dependencies (already required by parent package)
+protobuf>=3.20.0
+websockets>=11.0.0
+Pillow>=9.0.0
+pysodium>=0.7.0
+pynacl>=1.5.0

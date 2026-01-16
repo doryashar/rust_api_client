@@ -1,0 +1,132 @@
+syntax = "proto3";
+
+package rustdesk;
+
+// Mouse event types
+enum MouseEventType {
+    MOVE = 0;
+    DOWN = 1;
+    UP = 2;
+    WHEEL = 3;
+    TRACKPAD = 4;
+    MOVE_RELATIVE = 8;
+}
+
+// Mouse buttons
+enum MouseButton {
+    LEFT = 1;
+    RIGHT = 2;
+    MIDDLE = 3;
+    BACK = 4;
+    FORWARD = 5;
+}
+
+// Control keys
+enum ControlKey {
+    ALT = 0;
+    CONTROL = 1;
+    SHIFT = 2;
+    META = 3;
+    CAPS_LOCK = 4;
+    NUM_LOCK = 5;
+    TAB = 6;
+    UP = 7;
+    DOWN = 8;
+    LEFT = 9;
+    RIGHT = 10;
+    PAGE_UP = 11;
+    PAGE_DOWN = 12;
+    HOME = 13;
+    END = 14;
+    INSERT = 15;
+    DELETE = 16;
+    ESCAPE = 17;
+    SPACE = 18;
+    ENTER = 19;
+    BACKSPACE = 20;
+    F1 = 21;
+    F2 = 22;
+    F3 = 23;
+    F4 = 24;
+    F5 = 25;
+    F6 = 26;
+    F7 = 27;
+    F8 = 28;
+    F9 = 29;
+    F10 = 30;
+    F11 = 31;
+    F12 = 32;
+}
+
+// Keyboard modes
+enum KeyboardMode {
+    LEGACY = 0;
+    MAP = 1;
+    TRANSLATE = 2;
+}
+
+// Mouse event message
+message MouseEvent {
+    int32 mask = 1;           // Button mask (combination of MouseButton values)
+    int32 x = 2;              // X coordinate
+    int32 y = 3;              // Y coordinate
+    int32 type = 4;           // MouseEventType
+    int32 alt = 5;            // Alt key pressed
+    int32 control = 6;        // Control key pressed
+    int32 shift = 7;          // Shift key pressed
+    int32 command = 8;        // Meta/Command key pressed
+    int32 wheel = 9;          // Wheel delta (for WHEEL/TRACKPAD events)
+}
+
+// Key event message
+message KeyEvent {
+    KeyboardMode mode = 1;    // Keyboard mode
+    uint64 chr = 2;           // Character code
+    uint32 code = 3;          // Key code
+    ControlKey key = 4;       // Control key (if applicable)
+    bool down = 5;            // True for key down, false for key up
+    bool press = 6;           // True for press (down + up)
+    boolCapsLock = 7;         // Caps lock state
+    boolNumLock = 8;          // Num lock state
+}
+
+// Frame request/response for screen capture
+message FrameRequest {
+    int32 display_idx = 1;    // Display index (-1 for primary)
+    int32 width = 2;          // Requested width (0 for original)
+    int32 height = 3;         // Requested height (0 for original)
+    int32 quality = 4;        // Quality (0-100, -1 for default)
+}
+
+message FrameResponse {
+    bytes data = 1;           // Image data (usually encoded)
+    int32 width = 2;          // Actual width
+    int32 height = 3;         // Actual height
+    int32 format = 4;         // Image format (1=RGB, 2=RGBA, 3=JPEG, etc.)
+}
+
+// Authentication messages
+message AuthRequest {
+    string id = 1;            // Target ID or IP
+    string password = 2;      // Password
+    bytes public_key = 3;     // Client public key
+}
+
+message AuthResponse {
+    bool success = 1;
+    string message = 2;
+    bytes server_key = 3;
+}
+
+// Connection messages
+message Message {
+    uint32 id = 1;            // Message ID
+    oneof content {
+        AuthRequest auth_request = 10;
+        AuthResponse auth_response = 11;
+        MouseEvent mouse_event = 20;
+        KeyEvent key_event = 21;
+        FrameRequest frame_request = 30;
+        FrameResponse frame_response = 31;
+    }
+}
