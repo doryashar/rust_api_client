@@ -4,7 +4,7 @@ A Python client library for controlling RustDesk remote desktop hosts. This libr
 
 ## Features
 
-- **ID-Based Connection**: Connect to peers using RustDesk ID and password (like the official client)
+- **ID-Based Connection**: Connect to peers using RustDesk ID and password
 - **Direct IP Connection**: Connect directly via IP address for testing/local networks
 - **Mouse Control**: Move, click, hold, release, and scroll
 - **Keyboard Input**: Send keystrokes, type text, use hotkeys, and send key sequences
@@ -143,7 +143,11 @@ python -m rustdesk_client.mcp.server
 
 #### Configure in Claude Desktop
 
-Add to your Claude Desktop configuration (`~/.config/claude/claude_desktop_config.json` on Linux):
+Add to your Claude Desktop configuration:
+
+**Linux:** `~/.config/claude/claude_desktop_config.json`
+**macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
+**Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
 
 ```json
 {
@@ -155,6 +159,21 @@ Add to your Claude Desktop configuration (`~/.config/claude/claude_desktop_confi
         "MCP_HOST": "0.0.0.0",
         "MCP_PORT": "8000"
       }
+    }
+  }
+}
+```
+
+#### Configure in Claude Code
+
+Add to your Claude Code MCP settings (`~/.claude/settings.json`):
+
+```json
+{
+  "mcpServers": {
+    "rustdesk": {
+      "command": "python",
+      "args": ["-m", "rustdesk_client.mcp.server"]
     }
   }
 }
