@@ -55,7 +55,7 @@ class RustDeskIDClient:
         >>> async with RustDeskIDClient.connect(
         ...     peer_id="1900048422",
         ...     password="retwej",
-        ...     rendezvous_server="rustdesk-hbbs.cap.yashar.us"
+        ...     rendezvous_server="rustdesk-hbbs.cap.relaydomain.com"
         ... ) as client:
         ...     # Move mouse
         ...     await client.mouse.move_to(500, 300)
@@ -139,7 +139,7 @@ class RustDeskIDClient:
             >>> client = await RustDeskIDClient.connect(
             ...     peer_id="1900048422",
             ...     password="my_password",
-            ...     rendezvous_server="rustdesk-hbbs.cap.yashar.us",
+            ...     rendezvous_server="rustdesk-hbbs.cap.relaydomain.com",
             ...     licence_key="your_server_public_key"
             ... )
         """
