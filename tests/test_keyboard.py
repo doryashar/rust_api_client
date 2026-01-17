@@ -310,3 +310,104 @@ class TestKeyboardController:
 
         assert mock_send.call_count == 2
         assert keyboard_controller.pressed_keys == set()
+
+    @pytest.mark.asyncio
+    async def test_type_with_tab(self, keyboard_controller, mock_send) -> None:
+        """Test typing text with tab character."""
+        await keyboard_controller.type("a\tb")
+
+        # "a", "Tab", "b" - each is press + release
+        assert mock_send.call_count == 6
+
+    @pytest.mark.asyncio
+    async def test_type_with_space(self, keyboard_controller, mock_send) -> None:
+        """Test typing text with space character."""
+        await keyboard_controller.type("a b")
+
+        # "a", "Space", "b"
+        assert mock_send.call_count == 6
+
+    @pytest.mark.asyncio
+    async def test_type_with_carriage_return(self, keyboard_controller, mock_send) -> None:
+        """Test typing text with carriage return (should be skipped)."""
+        await keyboard_controller.type("a\rb")
+
+        # "a", "b" (carriage return is skipped)
+        assert mock_send.call_count == 4
+
+    @pytest.mark.asyncio
+    async def test_hotkey_string(self, keyboard_controller, mock_send) -> None:
+        """Test hotkey from string."""
+        await keyboard_controller.hotkey_string("Ctrl+C")
+
+        # Control down, c down, c up, Control up
+        assert mock_send.call_count == 4
+
+    @pytest.mark.asyncio
+    async def test_hotkey_string_multiple_modifiers(self, keyboard_controller, mock_send) -> None:
+        """Test hotkey string with multiple modifiers."""
+        await keyboard_controller.hotkey_string("Ctrl+Shift+M")
+
+        # Control down, Shift down, M down, M up, Shift up, Control up
+        assert mock_send.call_count == 6
+
+    @pytest.mark.asyncio
+    async def test_hotkey_string_empty(self, keyboard_controller, mock_send) -> None:
+        """Test hotkey string with empty parts."""
+        await keyboard_controller.hotkey_string("")
+
+        # Should not send anything
+        assert mock_send.call_count == 0
+
+    @pytest.mark.asyncio
+    async def test_press_with_modifier(self, keyboard_controller, mock_send) -> None:
+        """Test press_with_modifier method."""
+        await keyboard_controller.press_with_modifier("Control", "c")
+
+        # Control down, c down+up, Control up
+        assert mock_send.call_count == 4
+
+    @pytest.mark.asyncio
+    async def test_parse_key_name_alias(self, keyboard_controller, mock_send) -> None:
+        """Test _parse_key_name with aliases."""
+        # Test various aliases
+        assert keyboard_controller._parse_key_name("ctrl") == "Control"
+        assert keyboard_controller._parse_key_name("alt") == "Alt"
+        assert keyboard_controller._parse_key_name("shift") == "Shift"
+        assert keyboard_controller._parse_key_name("cmd") == "Meta"
+        assert keyboard_controller._parse_key_name("esc") == "Escape"
+        assert keyboard_controller._parse_key_name("del") == "Delete"
+
+    @pytest.mark.asyncio
+    async def test_parse_key_name_function_keys(self, keyboard_controller, mock_send) -> None:
+        """Test _parse_key_name with function keys."""
+        assert keyboard_controller._parse_key_name("f1") == "F1"
+        assert keyboard_controller._parse_key_name("f12") == "F12"
+        assert keyboard_controller._parse_key_name("F5") == "F5"
+
+    @pytest.mark.asyncio
+    async def test_parse_key_name_arrow_keys(self, keyboard_controller, mock_send) -> None:
+        """Test _parse_key_name with arrow keys."""
+        assert keyboard_controller._parse_key_name("up") == "Up"
+        assert keyboard_controller._parse_key_name("down") == "Down"
+        assert keyboard_controller._parse_key_name("left") == "Left"
+        assert keyboard_controller._parse_key_name("right") == "Right"
+
+    @pytest.mark.asyncio
+    async def test_parse_key_name_single_char(self, keyboard_controller, mock_send) -> None:
+        """Test _parse_key_name with single characters."""
+        assert keyboard_controller._parse_key_name("a") == "a"
+        assert keyboard_controller._parse_key_name("Z") == "Z"
+        assert keyboard_controller._parse_key_name("1") == "1"
+
+    @pytest.mark.asyncio
+    async def test_parse_key_name_empty(self, keyboard_controller, mock_send) -> None:
+        """Test _parse_key_name with empty string."""
+        assert keyboard_controller._parse_key_name("") is None
+
+    @pytest.mark.asyncio
+    async def test_parse_key_name_proper_key_name(self, keyboard_controller, mock_send) -> None:
+        """Test _parse_key_name with proper key names from KEY_MAP."""
+        assert keyboard_controller._parse_key_name("Enter") == "Enter"
+        assert keyboard_controller._parse_key_name("enter") == "Enter"
+        assert keyboard_controller._parse_key_name("BACKSPACE") == "Backspace"

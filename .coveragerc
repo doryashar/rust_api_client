@@ -1,0 +1,21 @@
+[run]
+omit =
+    */message_pb2.py
+    */rendezvous_pb2.py
+    rustdesk_client/tests/*
+    rustdesk_client/mcp/*
+    rustdesk_client/rendezvous_client.py
+    rustdesk_client/rustdesk_id_client.py
+    rustdesk_client/client.py
+    venv/*
+    tests/*
+
+[report]
+exclude_lines =
+    pragma: no cover
+    def __repr__
+    raise AssertionError
+    raise NotImplementedError
+    if __name__ == .__main__.:
+    if TYPE_CHECKING:
+    @abstractmethod

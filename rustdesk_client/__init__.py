@@ -12,6 +12,7 @@ from rustdesk_client.client import RustDeskClient
 from rustdesk_client.rustdesk_id_client import RustDeskIDClient
 from rustdesk_client.rendezvous_client import RendezvousClient
 from rustdesk_client.credentials import CredentialsManager, ClientCredentials
+from rustdesk_client.address_book import AddressBook, AddressBookEntry
 from rustdesk_client.mouse import MouseController
 from rustdesk_client.keyboard import KeyboardController
 from rustdesk_client.screen import ScreenCapture
@@ -31,6 +32,8 @@ __all__ = [
     "RendezvousClient",
     "CredentialsManager",
     "ClientCredentials",
+    "AddressBook",
+    "AddressBookEntry",
     "MouseController",
     "KeyboardController",
     "ScreenCapture",

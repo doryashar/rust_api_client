@@ -209,3 +209,141 @@ class TestFrameToImage:
 
         with pytest.raises(ValueError, match="Unsupported frame format"):
             frame_to_image(frame)
+
+    @pytest.mark.asyncio
+    async def test_capture_to_file_with_format(self, screen_controller, tmp_path) -> None:
+        """Test capturing to file with explicit format."""
+        img = Image.new("RGB", (100, 100), color="green")
+        import io
+
+        buffer = io.BytesIO()
+        img.save(buffer, format="PNG")
+        png_data = buffer.getvalue()
+
+        async def mock_send_png(request: FrameRequest):
+            return FrameResponse(
+                data=png_data,
+                width=100,
+                height=100,
+                format=4,
+            )
+
+        screen = ScreenCapture(mock_send_png)
+
+        output_file = tmp_path / "screenshot.png"
+        await screen.capture_to_file(str(output_file), image_format="PNG")
+
+        assert output_file.exists()
+
+    @pytest.mark.asyncio
+    async def test_capture_to_file_with_jpeg_quality(self, screen_controller, tmp_path) -> None:
+        """Test capturing to file with JPEG quality."""
+        img = Image.new("RGB", (100, 100), color="yellow")
+        import io
+
+        buffer = io.BytesIO()
+        img.save(buffer, format="JPEG")
+        jpeg_data = buffer.getvalue()
+
+        async def mock_send_jpeg(request: FrameRequest):
+            return FrameResponse(
+                data=jpeg_data,
+                width=100,
+                height=100,
+                format=3,
+            )
+
+        screen = ScreenCapture(mock_send_jpeg)
+
+        output_file = tmp_path / "screenshot.jpg"
+        await screen.capture_to_file(str(output_file), quality=85, image_format="JPEG")
+
+        assert output_file.exists()
+
+    @pytest.mark.asyncio
+    async def test_get_display_count_single(self, screen_controller) -> None:
+        """Test getting display count with single display."""
+        call_count = 0
+
+        async def mock_send_fail_after_first(request: FrameRequest):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                # First call succeeds (display 0)
+                return FrameResponse(data=b"", width=1, height=1, format=1)
+            else:
+                # Subsequent calls fail
+                raise Exception("Display not found")
+
+        screen = ScreenCapture(mock_send_fail_after_first)
+        count = await screen.get_display_count()
+
+        assert count == 1
+
+    @pytest.mark.asyncio
+    async def test_get_display_count_multiple(self, screen_controller) -> None:
+        """Test getting display count with multiple displays."""
+        call_count = 0
+
+        async def mock_send_two_displays(request: FrameRequest):
+            nonlocal call_count
+            call_count += 1
+            if call_count <= 2:
+                # First two calls succeed (display 0 and 1)
+                return FrameResponse(data=b"", width=1, height=1, format=1)
+            else:
+                # Third call fails
+                raise Exception("Display not found")
+
+        screen = ScreenCapture(mock_send_two_displays)
+        count = await screen.get_display_count()
+
+        assert count == 2
+
+    @pytest.mark.asyncio
+    async def test_get_display_count_error(self, screen_controller) -> None:
+        """Test getting display count when first display fails."""
+        async def mock_send_error(request: FrameRequest):
+            raise Exception("No displays")
+
+        screen = ScreenCapture(mock_send_error)
+        count = await screen.get_display_count()
+
+        # Should assume single display on error
+        assert count == 1
+
+    def test_frame_to_bytes_png(self) -> None:
+        """Test converting frame to PNG bytes."""
+        from rustdesk_client.screen import frame_to_bytes
+
+        # Create actual image data
+        img = Image.new("RGB", (5, 5), color="magenta")
+        import io
+
+        buffer = io.BytesIO()
+        img.save(buffer, format="PNG")
+        png_data = buffer.getvalue()
+
+        frame = FrameResponse(data=png_data, width=5, height=5, format=4)
+        result = frame_to_bytes(frame, "PNG")
+
+        assert isinstance(result, bytes)
+        assert len(result) > 0
+
+    def test_frame_to_bytes_jpeg(self) -> None:
+        """Test converting frame to JPEG bytes."""
+        from rustdesk_client.screen import frame_to_bytes
+
+        # Create actual image data
+        img = Image.new("RGB", (5, 5), color="cyan")
+        import io
+
+        buffer = io.BytesIO()
+        img.save(buffer, format="JPEG")
+        jpeg_data = buffer.getvalue()
+
+        frame = FrameResponse(data=jpeg_data, width=5, height=5, format=3)
+        result = frame_to_bytes(frame, "JPEG")
+
+        assert isinstance(result, bytes)
+        assert len(result) > 0

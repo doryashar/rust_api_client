@@ -127,6 +127,58 @@ class RustDeskClient:
         await client._connect()
         return client
 
+    @classmethod
+    async def connect_from_address_book(
+        cls,
+        entry_name: str,
+        address_book: Optional["AddressBook"] = None,
+        timeout: float = 10.0,
+    ) -> "RustDeskClient":
+        """Create and connect a RustDesk client using an address book entry.
+
+        Args:
+            entry_name: Name of the address book entry
+            address_book: AddressBook instance (if None, creates a new one)
+            timeout: Connection timeout in seconds
+
+        Returns:
+            Connected RustDeskClient instance
+
+        Raises:
+            KeyError: If entry not found in address book
+            ValueError: If entry is not an IP-based connection
+
+        Example:
+            >>> from rustdesk_client import AddressBook
+            >>> book = AddressBook()
+            >>> client = await RustDeskClient.connect_from_address_book("Office PC")
+        """
+        from rustdesk_client.address_book import AddressBook
+
+        if address_book is None:
+            address_book = AddressBook()
+
+        entry = address_book.get_entry(entry_name)
+        if entry is None:
+            raise KeyError(f"Address book entry '{entry_name}' not found")
+
+        if entry.connection_type != 'ip':
+            raise ValueError(
+                f"Entry '{entry_name}' is not an IP-based connection. "
+                f"Use RustDeskIDClient.connect_from_address_book() instead."
+            )
+
+        if entry.password is None:
+            raise ValueError(f"Entry '{entry_name}' has no password configured")
+
+        logger.info(f"Connecting to '{entry_name}' ({entry.address}:{entry.port})")
+        return await cls.connect(
+            host=entry.address,
+            password=entry.password,
+            port=entry.port,
+            timeout=timeout
+        )
+
     async def _connect(self) -> None:
         """Establish connection to the RustDesk host."""
         uri = f"ws://{self.host}:{self.port}/api"

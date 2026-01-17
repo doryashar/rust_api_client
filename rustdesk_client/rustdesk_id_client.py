@@ -147,6 +147,69 @@ class RustDeskIDClient:
         await client._connect()
         return client
 
+    @classmethod
+    async def connect_from_address_book(
+        cls,
+        entry_name: str,
+        address_book: Optional["AddressBook"] = None,
+        rendezvous_server: Optional[str] = None,
+        rendezvous_port: int = 21116,
+        licence_key: str = "",
+    ) -> "RustDeskIDClient":
+        """Create and connect a RustDesk client using an address book entry.
+
+        Args:
+            entry_name: Name of the address book entry
+            address_book: AddressBook instance (if None, creates a new one)
+            rendezvous_server: Rendezvous server (if None, uses default or entry's notes)
+            rendezvous_port: Rendezvous server port (default: 21116)
+            licence_key: Server's public key for authentication
+
+        Returns:
+            Connected RustDeskIDClient instance
+
+        Raises:
+            KeyError: If entry not found in address book
+            ValueError: If entry is not an ID-based connection
+
+        Example:
+            >>> from rustdesk_client import AddressBook
+            >>> book = AddressBook()
+            >>> client = await RustDeskIDClient.connect_from_address_book(
+            ...     "Home PC",
+            ...     rendezvous_server="my-server.com"
+            ... )
+        """
+        from rustdesk_client.address_book import AddressBook
+
+        if address_book is None:
+            address_book = AddressBook()
+
+        entry = address_book.get_entry(entry_name)
+        if entry is None:
+            raise KeyError(f"Address book entry '{entry_name}' not found")
+
+        if entry.connection_type != 'id':
+            raise ValueError(
+                f"Entry '{entry_name}' is not an ID-based connection. "
+                f"Use RustDeskClient.connect_from_address_book() instead."
+            )
+
+        if entry.password is None:
+            raise ValueError(f"Entry '{entry_name}' has no password configured")
+
+        # Use provided rendezvous_server or fall back to default
+        server = rendezvous_server or DEFAULT_RENDEZVOUS_SERVER
+
+        logger.info(f"Connecting to '{entry_name}' (ID: {entry.address})")
+        return await cls.connect(
+            peer_id=entry.address,
+            password=entry.password,
+            rendezvous_server=server,
+            rendezvous_port=rendezvous_port,
+            licence_key=licence_key
+        )
+
     async def _connect(self) -> None:
         """Establish connection to the peer."""
         logger.info(f"Connecting to peer {self.peer_id} via rendezvous server {self.rendezvous_server}")

@@ -17,6 +17,7 @@ from typing import Optional
 from mcp.server.fastmcp import FastMCP
 
 from rustdesk_client import RustDeskClient, RustDeskIDClient, RendezvousClient
+from rustdesk_client.address_book import AddressBook, AddressBookEntry
 from rustdesk_client.protocol import MouseButton
 
 # Get configuration from environment variables
@@ -34,6 +35,17 @@ mcp = FastMCP(
 # Global state for active connection
 _active_client: Optional[RustDeskClient | RustDeskIDClient] = None
 _connection_type: Optional[str] = None  # "ip" or "id"
+
+# Global address book instance
+_address_book: Optional[AddressBook] = None
+
+
+def _get_address_book() -> AddressBook:
+    """Get or create the global address book instance."""
+    global _address_book
+    if _address_book is None:
+        _address_book = AddressBook()
+    return _address_book
 
 
 # =============================================================================
@@ -1418,6 +1430,377 @@ async def file_remove_directory(path: str, recursive: bool = False) -> str:
         return f"Directory removed {mode}: {path}"
     except Exception as e:
         return f"Failed to remove directory: {e}"
+
+
+# =============================================================================
+# ADDRESS BOOK MANAGEMENT TOOLS
+# =============================================================================
+
+@mcp.tool()
+async def addressbook_add_entry(
+    name: str,
+    connection_type: str,
+    address: str,
+    port: int = 21114,
+    password: str = "",
+    phone_number: str = "",
+    email: str = "",
+    notes: str = "",
+    tags: str = ""
+) -> str:
+    """Add a new entry to the address book.
+
+    Args:
+        name: Friendly name for the connection
+        connection_type: Type of connection - 'ip' or 'id'
+        address: IP address or RustDesk ID
+        port: Port number (default: 21114 for IP connections)
+        password: Connection password (optional)
+        phone_number: Phone number (optional)
+        email: Email address (optional)
+        notes: Additional notes (optional)
+        tags: Comma-separated tags (optional, e.g., "work,office")
+
+    Returns:
+        Confirmation message or error
+    """
+    try:
+        book = _get_address_book()
+
+        tag_list = [t.strip() for t in tags.split(",")] if tags else []
+
+        entry = AddressBookEntry(
+            name=name,
+            connection_type=connection_type,
+            address=address,
+            port=port,
+            password=password if password else None,
+            phone_number=phone_number if phone_number else None,
+            email=email if email else None,
+            notes=notes if notes else None,
+            tags=tag_list
+        )
+
+        book.add_entry(entry)
+        return f"Added entry '{name}' to address book"
+    except ValueError as e:
+        return f"Failed to add entry: {e}"
+    except Exception as e:
+        return f"Error adding entry: {e}"
+
+
+@mcp.tool()
+async def addressbook_get_entry(name: str) -> str:
+    """Get an entry from the address book by name.
+
+    Args:
+        name: Name of the entry to retrieve
+
+    Returns:
+        JSON string with entry details or error message
+    """
+    try:
+        book = _get_address_book()
+        entry = book.get_entry(name)
+
+        if entry is None:
+            return json.dumps({"success": False, "error": f"Entry '{name}' not found"})
+
+        return json.dumps({
+            "success": True,
+            "entry": {
+                "name": entry.name,
+                "connection_type": entry.connection_type,
+                "address": entry.address,
+                "port": entry.port,
+                "has_password": entry.password is not None,
+                "phone_number": entry.phone_number,
+                "email": entry.email,
+                "notes": entry.notes,
+                "tags": entry.tags,
+                "created_at": entry.created_at,
+                "updated_at": entry.updated_at
+            }
+        })
+    except Exception as e:
+        return json.dumps({"success": False, "error": str(e)})
+
+
+@mcp.tool()
+async def addressbook_update_entry(
+    name: str,
+    address: str = "",
+    port: int = 0,
+    password: str = "",
+    phone_number: str = "",
+    email: str = "",
+    notes: str = "",
+    tags: str = ""
+) -> str:
+    """Update an existing address book entry.
+
+    Args:
+        name: Name of the entry to update
+        address: New IP address or RustDesk ID (optional)
+        port: New port number (optional, 0 to keep unchanged)
+        password: New password (optional)
+        phone_number: New phone number (optional)
+        email: New email address (optional)
+        notes: New notes (optional)
+        tags: New comma-separated tags (optional)
+
+    Returns:
+        Confirmation message or error
+    """
+    try:
+        book = _get_address_book()
+
+        update_fields = {}
+        if address:
+            update_fields['address'] = address
+        if port > 0:
+            update_fields['port'] = port
+        if password:
+            update_fields['password'] = password
+        if phone_number:
+            update_fields['phone_number'] = phone_number
+        if email:
+            update_fields['email'] = email
+        if notes:
+            update_fields['notes'] = notes
+        if tags:
+            update_fields['tags'] = [t.strip() for t in tags.split(",")]
+
+        if not update_fields:
+            return "No fields specified to update"
+
+        book.update_entry(name, **update_fields)
+        return f"Updated entry '{name}'"
+    except KeyError as e:
+        return f"Entry not found: {e}"
+    except Exception as e:
+        return f"Failed to update entry: {e}"
+
+
+@mcp.tool()
+async def addressbook_delete_entry(name: str) -> str:
+    """Delete an entry from the address book.
+
+    Args:
+        name: Name of the entry to delete
+
+    Returns:
+        Confirmation message or error
+    """
+    try:
+        book = _get_address_book()
+        book.delete_entry(name)
+        return f"Deleted entry '{name}' from address book"
+    except KeyError as e:
+        return f"Entry not found: {e}"
+    except Exception as e:
+        return f"Failed to delete entry: {e}"
+
+
+@mcp.tool()
+async def addressbook_list_entries(connection_type: str = "", tags: str = "") -> str:
+    """List all entries in the address book, optionally filtered.
+
+    Args:
+        connection_type: Filter by connection type - 'ip' or 'id' (optional)
+        tags: Filter by comma-separated tags (optional, e.g., "work,office")
+
+    Returns:
+        JSON string with list of entries
+    """
+    try:
+        book = _get_address_book()
+
+        tag_list = [t.strip() for t in tags.split(",")] if tags else None
+        conn_type = connection_type if connection_type else None
+
+        entries = book.list_entries(connection_type=conn_type, tags=tag_list)
+
+        return json.dumps({
+            "success": True,
+            "count": len(entries),
+            "entries": [
+                {
+                    "name": e.name,
+                    "connection_type": e.connection_type,
+                    "address": e.address,
+                    "port": e.port,
+                    "has_password": e.password is not None,
+                    "phone_number": e.phone_number,
+                    "email": e.email,
+                    "tags": e.tags,
+                    "created_at": e.created_at
+                }
+                for e in entries
+            ]
+        })
+    except Exception as e:
+        return json.dumps({"success": False, "error": str(e)})
+
+
+@mcp.tool()
+async def addressbook_search_entries(query: str) -> str:
+    """Search entries by name, address, phone number, or email.
+
+    Args:
+        query: Search query (case-insensitive)
+
+    Returns:
+        JSON string with matching entries
+    """
+    try:
+        book = _get_address_book()
+        entries = book.search_entries(query)
+
+        return json.dumps({
+            "success": True,
+            "count": len(entries),
+            "query": query,
+            "entries": [
+                {
+                    "name": e.name,
+                    "connection_type": e.connection_type,
+                    "address": e.address,
+                    "port": e.port,
+                    "phone_number": e.phone_number,
+                    "email": e.email,
+                    "tags": e.tags
+                }
+                for e in entries
+            ]
+        })
+    except Exception as e:
+        return json.dumps({"success": False, "error": str(e)})
+
+
+@mcp.tool()
+async def addressbook_connect(
+    name: str,
+    rendezvous_server: str = "",
+    rendezvous_port: int = 21116,
+    licence_key: str = ""
+) -> str:
+    """Connect to a RustDesk host using an address book entry.
+
+    This tool automatically determines the connection type (IP or ID) based on the entry
+    and establishes the connection using the stored credentials.
+
+    Args:
+        name: Name of the address book entry to connect to
+        rendezvous_server: Rendezvous server for ID connections (optional, uses default if not provided)
+        rendezvous_port: Rendezvous server port (default: 21116)
+        licence_key: Server licence key for private servers (default: empty)
+
+    Returns:
+        Success message with connection details or error
+    """
+    global _active_client, _connection_type
+
+    try:
+        book = _get_address_book()
+        entry = book.get_entry(name)
+
+        if entry is None:
+            return f"Entry '{name}' not found in address book"
+
+        # Disconnect existing connection if any
+        if _active_client is not None:
+            try:
+                await _active_client.close()
+            except Exception:
+                pass
+
+        if entry.connection_type == 'ip':
+            if entry.password is None:
+                return f"Entry '{name}' has no password configured"
+
+            _active_client = await RustDeskClient.connect_from_address_book(name, book)
+            _connection_type = "ip"
+
+            if _active_client.is_authenticated:
+                return f"Successfully connected to '{name}' ({entry.address}:{entry.port}) via address book (IP connection)"
+            else:
+                return f"Connected to '{name}' but authentication may have failed"
+
+        elif entry.connection_type == 'id':
+            if entry.password is None:
+                return f"Entry '{name}' has no password configured"
+
+            _active_client = await RustDeskIDClient.connect_from_address_book(
+                name,
+                book,
+                rendezvous_server=rendezvous_server if rendezvous_server else None,
+                rendezvous_port=rendezvous_port,
+                licence_key=licence_key
+            )
+            _connection_type = "id"
+
+            if _active_client.is_authenticated:
+                return f"Successfully connected to '{name}' (ID: {entry.address}) via address book (ID connection)"
+            else:
+                return f"Connected to '{name}' but authentication may have failed"
+
+        else:
+            return f"Unknown connection type: {entry.connection_type}"
+
+    except KeyError as e:
+        return f"Entry not found: {e}"
+    except ValueError as e:
+        return f"Invalid entry configuration: {e}"
+    except ConnectionError as e:
+        return f"Connection failed: {e}"
+    except PermissionError as e:
+        return f"Authentication failed: {e}"
+    except Exception as e:
+        return f"Unexpected error: {e}"
+
+
+@mcp.tool()
+async def addressbook_export(filename: str) -> str:
+    """Export the address book to a JSON file.
+
+    Args:
+        filename: Path to export file (e.g., "addressbook_backup.json")
+
+    Returns:
+        Confirmation message or error
+    """
+    try:
+        from pathlib import Path
+
+        book = _get_address_book()
+        book.export_to_file(Path(filename))
+        return f"Exported address book to {filename} ({len(book)} entries)"
+    except Exception as e:
+        return f"Failed to export address book: {e}"
+
+
+@mcp.tool()
+async def addressbook_import(filename: str, overwrite: bool = False) -> str:
+    """Import entries from a JSON file into the address book.
+
+    Args:
+        filename: Path to import file
+        overwrite: Whether to overwrite existing entries with same names (default: False)
+
+    Returns:
+        Confirmation message with number of entries imported
+    """
+    try:
+        from pathlib import Path
+
+        book = _get_address_book()
+        count = book.import_from_file(Path(filename), overwrite=overwrite)
+        return f"Imported {count} entries from {filename}"
+    except FileNotFoundError:
+        return f"File not found: {filename}"
+    except Exception as e:
+        return f"Failed to import address book: {e}"
 
 
 # =============================================================================
