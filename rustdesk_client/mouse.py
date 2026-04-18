@@ -195,10 +195,13 @@ class MouseController:
             >>> await mouse.scroll(5)   # Scroll up
             >>> await mouse.scroll(-3)  # Scroll down
         """
+        # Scale the delta for better scroll sensitivity
+        # RustDesk expects values around 120 per scroll unit
+        scaled_delta = delta * 120
         event = create_mouse_event(
-            self._current_x, self._current_y, MouseEventType.WHEEL
+            self._current_x, self._current_y, MouseEventType.WHEEL,
+            wheel_delta=scaled_delta
         )
-        event.wheel = delta
         await self._send(event)
 
     async def scroll_up(self, amount: int = 1) -> None:

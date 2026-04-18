@@ -97,6 +97,8 @@ class RustDeskIDClient:
         self._writer: Optional[asyncio.StreamWriter] = None
         self._connection_info: Optional[ConnectionInfo] = None
         self._message_handler_task: Optional[asyncio.Task] = None
+        self._keepalive_task: Optional[asyncio.Task] = None
+        self._keepalive_interval: float = 10.0  # Send heartbeat every 10 seconds
 
         # Authentication synchronization
         self._auth_event = asyncio.Event()
@@ -189,7 +191,7 @@ class RustDeskIDClient:
         if entry is None:
             raise KeyError(f"Address book entry '{entry_name}' not found")
 
-        if entry.connection_type != 'id':
+        if entry.connection_type != "id":
             raise ValueError(
                 f"Entry '{entry_name}' is not an ID-based connection. "
                 f"Use RustDeskClient.connect_from_address_book() instead."
@@ -207,12 +209,14 @@ class RustDeskIDClient:
             password=entry.password,
             rendezvous_server=server,
             rendezvous_port=rendezvous_port,
-            licence_key=licence_key
+            licence_key=licence_key,
         )
 
     async def _connect(self) -> None:
         """Establish connection to the peer."""
-        logger.info(f"Connecting to peer {self.peer_id} via rendezvous server {self.rendezvous_server}")
+        logger.info(
+            f"Connecting to peer {self.peer_id} via rendezvous server {self.rendezvous_server}"
+        )
 
         # Step 1: Resolve peer address via rendezvous server
         # The official RustDesk client does NOT register before PunchHoleRequest.
@@ -226,7 +230,7 @@ class RustDeskIDClient:
             self.rendezvous_port,
             use_tcp=True,  # Official client uses TCP for punch hole
             licence_key=self.licence_key,  # Pass license key for authentication
-            auto_register=False  # DON'T register - we're a client, not a host
+            auto_register=False,  # DON'T register - we're a client, not a host
         )
 
         try:
@@ -245,7 +249,7 @@ class RustDeskIDClient:
                 self.rendezvous_port,
                 use_tcp=False,  # Fallback to UDP
                 licence_key=self.licence_key,  # Pass license key for authentication
-                auto_register=False  # DON'T register - we're a client, not a host
+                auto_register=False,  # DON'T register - we're a client, not a host
             )
             await rendezvous.connect()
             logger.info(f"Requesting peer address via hole punching...")
@@ -268,12 +272,16 @@ class RustDeskIDClient:
             except Exception as direct_error:
                 logger.warning(f"Direct connection failed: {direct_error}")
                 if peer_address.relay_server:
-                    logger.info(f"Falling back to relay server: {peer_address.relay_server}")
+                    logger.info(
+                        f"Falling back to relay server: {peer_address.relay_server}"
+                    )
                     await self._connect_via_relay(peer_address, rendezvous)
                     await rendezvous.close()
                 else:
                     await rendezvous.close()
-                    raise ConnectionError(f"Direct connection failed and no relay available: {direct_error}")
+                    raise ConnectionError(
+                        f"Direct connection failed and no relay available: {direct_error}"
+                    )
         elif peer_address.relay_server:
             # Relay connection required (peer is behind NAT or use_relay is set)
             logger.info(f"Using relay server: {peer_address.relay_server}")
@@ -282,14 +290,15 @@ class RustDeskIDClient:
             await rendezvous.close()
         else:
             # Direct connection
-            logger.info(f"Attempting direct connection to {peer_address.host}:{peer_address.port}")
+            logger.info(
+                f"Attempting direct connection to {peer_address.host}:{peer_address.port}"
+            )
             await self._connect_direct(peer_address)
             # Close the rendezvous connection after direct connection is established
             await rendezvous.close()
 
         self._connection_info = ConnectionInfo(
-            peer_id=self.peer_id,
-            peer_address=peer_address
+            peer_id=self.peer_id, peer_address=peer_address
         )
 
         # Step 3: Start message handler
@@ -301,6 +310,9 @@ class RustDeskIDClient:
         # Step 5: Initialize controllers
         self._init_controllers()
 
+        # Step 6: Start keepalive to prevent connection timeout
+        self._keepalive_task = asyncio.create_task(self._keepalive_loop())
+
         logger.info(f"Successfully connected to peer {self.peer_id}")
 
     async def _connect_direct(self, peer_address: PeerAddress) -> None:
@@ -311,23 +323,20 @@ class RustDeskIDClient:
         """
         try:
             self._reader, self._writer = await asyncio.open_connection(
-                peer_address.host,
-                peer_address.port
+                peer_address.host, peer_address.port
             )
             logger.info("Direct connection established")
         except Exception as e:
             raise ConnectionError(f"Failed to connect to peer: {e}")
 
     async def _connect_via_relay(
-        self,
-        peer_address: PeerAddress,
-        rendezvous: "RendezvousClient"
+        self, peer_address: PeerAddress, rendezvous: "RendezvousClient"
     ) -> None:
         """Establish connection to peer via relay server.
-        Following RustDesk's create_relay() logic:                                                                                                                          
-        1. Create NEW TCP connection to relay server (not rendezvous)                                                                                                       
-        2. Send RequestRelay to relay server                                                                                                                                
-        3. Use the connection for peer communication     
+        Following RustDesk's create_relay() logic:
+        1. Create NEW TCP connection to relay server (not rendezvous)
+        2. Send RequestRelay to relay server
+        3. Use the connection for peer communication
 
         # When PunchHoleResponse contains a relay_server, connect directly to it.
         # The UUID is generated locally and sent in RequestRelay to the relay server.
@@ -343,7 +352,7 @@ class RustDeskIDClient:
         import uuid as uuid_module
 
         relay_server = peer_address.relay_server
-        relay_host = relay_server.split(':')[0] if ':' in relay_server else relay_server
+        relay_host = relay_server.split(":")[0] if ":" in relay_server else relay_server
         relay_port = 21117  # RELAY_PORT from RustDesk
 
         logger.info(f"Setting up relay connection via {relay_host}:{relay_port}")
@@ -378,41 +387,54 @@ class RustDeskIDClient:
                 response_msg = rendezvous_pb2.RendezvousMessage()
                 response_msg.ParseFromString(response_data)
 
-                logger.debug(f"Relay response attempt {attempt+1}: {[f.name for f, _ in response_msg.ListFields()]}")
+                logger.debug(
+                    f"Relay response attempt {attempt + 1}: {[f.name for f, _ in response_msg.ListFields()]}"
+                )
 
                 # Skip KeyExchange messages
-                if response_msg.HasField('key_exchange'):
+                if response_msg.HasField("key_exchange"):
                     logger.debug("Skipping KeyExchange message")
                     continue
 
-                if response_msg.HasField('relay_response'):
+                if response_msg.HasField("relay_response"):
                     relay_response = response_msg.relay_response
 
                     # Check for refusal
                     if relay_response.refuse_reason:
-                        raise ConnectionError(f"Relay refused: {relay_response.refuse_reason}")
+                        raise ConnectionError(
+                            f"Relay refused: {relay_response.refuse_reason}"
+                        )
 
                     logger.info("RelayResponse received from rendezvous server")
                     relay_response_received = True
                     break
             except asyncio.TimeoutError:
-                logger.warning(f"Timeout waiting for RelayResponse (attempt {attempt+1})")
+                logger.warning(
+                    f"Timeout waiting for RelayResponse (attempt {attempt + 1})"
+                )
                 continue
-            except (asyncio.IncompleteReadError, ConnectionResetError, BrokenPipeError) as e:
+            except (
+                asyncio.IncompleteReadError,
+                ConnectionResetError,
+                BrokenPipeError,
+            ) as e:
                 # Server closed connection - this is acceptable, proceed to relay server
-                logger.info(f"Rendezvous server closed connection after RequestRelay: {e}")
+                logger.info(
+                    f"Rendezvous server closed connection after RequestRelay: {e}"
+                )
                 logger.info("Proceeding to connect to relay server directly")
                 break
 
         if not relay_response_received:
-            logger.warning("No RelayResponse received, proceeding to connect to relay server anyway")
+            logger.warning(
+                "No RelayResponse received, proceeding to connect to relay server anyway"
+            )
 
         # Step 3: Connect directly to the relay server
         logger.info(f"Connecting to relay server {relay_host}:{relay_port}")
         try:
             self._reader, self._writer = await asyncio.open_connection(
-                relay_host,
-                relay_port
+                relay_host, relay_port
             )
             logger.info("Connected to relay server")
         except Exception as e:
@@ -456,29 +478,37 @@ class RustDeskIDClient:
         try:
             await asyncio.wait_for(self._auth_event.wait(), timeout=10.0)
         except asyncio.TimeoutError:
-            raise PermissionError("Authentication timeout - no Hash message received from server")
+            raise PermissionError(
+                "Authentication timeout - no Hash message received from server"
+            )
 
-        if not self._hash_received or self._hash_salt is None or self._hash_challenge is None:
+        if (
+            not self._hash_received
+            or self._hash_salt is None
+            or self._hash_challenge is None
+        ):
             raise PermissionError("Authentication failed - no Hash message received")
 
         # RustDesk authentication uses double-SHA256:
         # Step 1: SHA256(password + salt)
         # If password is already a hash (32 bytes hex), use it directly
-        if len(self.password) == 64 and all(c in '0123456789abcdef' for c in self.password.lower()):
+        if len(self.password) == 64 and all(
+            c in "0123456789abcdef" for c in self.password.lower()
+        ):
             # Password is already a SHA256 hash (from config file)
             password_hash = bytes.fromhex(self.password)
             logger.info(f"Using pre-hashed password from config")
         else:
             # Raw password - hash with salt
             hasher1 = hashlib.sha256()
-            hasher1.update(self.password.encode('utf-8'))
-            hasher1.update(self._hash_salt.encode('utf-8'))
+            hasher1.update(self.password.encode("utf-8"))
+            hasher1.update(self._hash_salt.encode("utf-8"))
             password_hash = hasher1.digest()
 
         # Step 2: SHA256(password_hash + challenge)
         hasher2 = hashlib.sha256()
         hasher2.update(password_hash)
-        hasher2.update(self._hash_challenge.encode('utf-8'))
+        hasher2.update(self._hash_challenge.encode("utf-8"))
         final_hash = hasher2.digest()
 
         logger.info(f"Sending LoginRequest with password hash: {final_hash.hex()}")
@@ -498,9 +528,11 @@ class RustDeskIDClient:
         msg.login_request.CopyFrom(login_request)
 
         # Debug: log the LoginRequest details
-        logger.debug(f"LoginRequest fields: username='{login_request.username}', "
-                    f"my_id='{login_request.my_id}', my_name='{login_request.my_name}', "
-                    f"version='{login_request.version}', video_ack_required={login_request.video_ack_required}")
+        logger.debug(
+            f"LoginRequest fields: username='{login_request.username}', "
+            f"my_id='{login_request.my_id}', my_name='{login_request.my_name}', "
+            f"version='{login_request.version}', video_ack_required={login_request.video_ack_required}"
+        )
         logger.debug(f"LoginRequest password bytes: {login_request.password.hex()}")
 
         # Debug: log the raw message bytes
@@ -518,7 +550,9 @@ class RustDeskIDClient:
         try:
             await asyncio.wait_for(self._auth_event.wait(), timeout=10.0)
         except asyncio.TimeoutError:
-            raise PermissionError("Authentication timeout - no LoginResponse received from server")
+            raise PermissionError(
+                "Authentication timeout - no LoginResponse received from server"
+            )
 
         # Check for login error
         if self._login_error:
@@ -557,7 +591,9 @@ class RustDeskIDClient:
             return bytes([val & 0xFF, (val >> 8) & 0xFF, (val >> 16) & 0xFF])
         elif length <= 0x3FFFFFFF:
             val = (length << 2) | 0x03
-            return bytes([val & 0xFF, (val >> 8) & 0xFF, (val >> 16) & 0xFF, (val >> 24) & 0xFF])
+            return bytes(
+                [val & 0xFF, (val >> 8) & 0xFF, (val >> 16) & 0xFF, (val >> 24) & 0xFF]
+            )
         else:
             raise ValueError(f"Message too large: {length}")
 
@@ -597,7 +633,9 @@ class RustDeskIDClient:
         length_bytes = self._encode_rustdesk_length(len(message_data))
         self._writer.write(length_bytes + message_data)
         await self._writer.drain()
-        logger.debug(f"Sent message: {len(length_bytes)} byte prefix + {len(message_data)} bytes")
+        logger.debug(
+            f"Sent message: {len(length_bytes)} byte prefix + {len(message_data)} bytes"
+        )
 
     async def _recv_message(self) -> message_pb2.Message:
         """Receive a protobuf message from the peer.
@@ -627,16 +665,18 @@ class RustDeskIDClient:
                 msg = await self._recv_message()
 
                 # DIAGNOSTIC: Log all incoming message types
-                logger.debug(f"Received message fields: {[f.name for f, _ in msg.ListFields()]}")
-                
+                logger.debug(
+                    f"Received message fields: {[f.name for f, _ in msg.ListFields()]}"
+                )
+
                 # Handle different message types
-                if msg.HasField('login_response'):
+                if msg.HasField("login_response"):
                     await self._handle_login_response(msg.login_response)
-                elif msg.HasField('video_frame'):
+                elif msg.HasField("video_frame"):
                     await self._handle_video_frame(msg.video_frame)
-                elif msg.HasField('cursor_position'):
+                elif msg.HasField("cursor_position"):
                     await self._handle_cursor_position(msg.cursor_position)
-                elif msg.HasField('hash'):
+                elif msg.HasField("hash"):
                     # Store the salt and challenge from the Hash message
                     # Hash message has salt and challenge as STRING fields (proto3)
                     # The authentication flow is:
@@ -646,14 +686,18 @@ class RustDeskIDClient:
                     self._hash_salt = msg.hash.salt
                     self._hash_challenge = msg.hash.challenge
                     self._hash_received = True
-                    logger.info(f"Hash message received - salt: '{self._hash_salt}', challenge: '{self._hash_challenge}'")
+                    logger.info(
+                        f"Hash message received - salt: '{self._hash_salt}', challenge: '{self._hash_challenge}'"
+                    )
                     # Signal that Hash message is received
                     self._auth_event.set()
-                elif msg.HasField('signed_id'):
+                elif msg.HasField("signed_id"):
                     # SignedId is part of the secure connection handshake
                     # We need to respond with a PublicKey message to continue
                     # For non-secure mode, we send an empty PublicKey
-                    logger.info("Received SignedId message - sending PublicKey response")
+                    logger.info(
+                        "Received SignedId message - sending PublicKey response"
+                    )
                     await self._handle_signed_id(msg.signed_id)
                 else:
                     logger.debug(f"Received unhandled message type")
@@ -669,7 +713,7 @@ class RustDeskIDClient:
         Args:
             response: LoginResponse message
         """
-        if response.HasField('error'):
+        if response.HasField("error"):
             error_msg = response.error
             logger.error(f"Login error: {error_msg}")
             # Store the error and signal the auth event so _authenticate can handle it
@@ -677,7 +721,7 @@ class RustDeskIDClient:
             self._auth_event.set()
             return
 
-        if response.HasField('peer_info'):
+        if response.HasField("peer_info"):
             peer_info = response.peer_info
             self._peer_info = peer_info
             self._login_error = None
@@ -686,7 +730,9 @@ class RustDeskIDClient:
             # Log display information
             if peer_info.displays:
                 for i, display in enumerate(peer_info.displays):
-                    logger.info(f"  Display {i}: {display.width}x{display.height} at ({display.x}, {display.y})")
+                    logger.info(
+                        f"  Display {i}: {display.width}x{display.height} at ({display.x}, {display.y})"
+                    )
 
             if self._connection_info:
                 self._connection_info.authenticated = True
@@ -702,8 +748,10 @@ class RustDeskIDClient:
             frame: VideoFrame message
         """
         # Determine frame type
-        frame_type = frame.WhichOneof('union')
-        logger.debug(f"Received video frame type: {frame_type}, display: {frame.display}")
+        frame_type = frame.WhichOneof("union")
+        logger.debug(
+            f"Received video frame type: {frame_type}, display: {frame.display}"
+        )
 
         # Store the frame for later retrieval
         self._video_frames.append(frame)
@@ -757,6 +805,10 @@ class RustDeskIDClient:
         mouse_event.x = event.x
         mouse_event.y = event.y
 
+        # Add modifiers if present
+        for modifier in event.modifiers:
+            mouse_event.modifiers.append(modifier.value)
+
         # Wrap in Message
         msg = message_pb2.Message()
         msg.mouse_event.CopyFrom(mouse_event)
@@ -780,13 +832,22 @@ class RustDeskIDClient:
         if event.control_key is not None:
             key_event.control_key = event.control_key.value
 
+        # Add modifiers if present
+        for modifier in event.modifiers:
+            key_event.modifiers.append(modifier.value)
+
+        # Set keyboard mode
+        key_event.mode = event.mode.value
+
         # Wrap in Message
         msg = message_pb2.Message()
         msg.key_event.CopyFrom(key_event)
 
         await self._send_message(msg)
 
-    async def capture_screen(self, timeout: float = 10.0) -> Optional[message_pb2.VideoFrame]:
+    async def capture_screen(
+        self, timeout: float = 10.0
+    ) -> Optional[message_pb2.VideoFrame]:
         """Wait for and capture a screen frame from the peer.
 
         After authentication, the peer should automatically start sending
@@ -827,21 +888,21 @@ class RustDeskIDClient:
         Returns:
             Raw encoded frame data (VP9, H264, etc.) or None
         """
-        frame_type = frame.WhichOneof('union')
+        frame_type = frame.WhichOneof("union")
 
-        if frame_type == 'vp9s' and frame.vp9s.frames:
+        if frame_type == "vp9s" and frame.vp9s.frames:
             # VP9 encoded frames
             return frame.vp9s.frames[0].data
-        elif frame_type == 'h264s' and frame.h264s.frames:
+        elif frame_type == "h264s" and frame.h264s.frames:
             # H264 encoded frames
             return frame.h264s.frames[0].data
-        elif frame_type == 'h265s' and frame.h265s.frames:
+        elif frame_type == "h265s" and frame.h265s.frames:
             # H265 encoded frames
             return frame.h265s.frames[0].data
-        elif frame_type == 'vp8s' and frame.vp8s.frames:
+        elif frame_type == "vp8s" and frame.vp8s.frames:
             # VP8 encoded frames
             return frame.vp8s.frames[0].data
-        elif frame_type == 'av1s' and frame.av1s.frames:
+        elif frame_type == "av1s" and frame.av1s.frames:
             # AV1 encoded frames
             return frame.av1s.frames[0].data
         else:
@@ -857,22 +918,24 @@ class RustDeskIDClient:
         Returns:
             True if the frame is a keyframe, False otherwise
         """
-        frame_type = frame.WhichOneof('union')
+        frame_type = frame.WhichOneof("union")
 
-        if frame_type == 'vp9s' and frame.vp9s.frames:
+        if frame_type == "vp9s" and frame.vp9s.frames:
             return frame.vp9s.frames[0].key
-        elif frame_type == 'h264s' and frame.h264s.frames:
+        elif frame_type == "h264s" and frame.h264s.frames:
             return frame.h264s.frames[0].key
-        elif frame_type == 'h265s' and frame.h265s.frames:
+        elif frame_type == "h265s" and frame.h265s.frames:
             return frame.h265s.frames[0].key
-        elif frame_type == 'vp8s' and frame.vp8s.frames:
+        elif frame_type == "vp8s" and frame.vp8s.frames:
             return frame.vp8s.frames[0].key
-        elif frame_type == 'av1s' and frame.av1s.frames:
+        elif frame_type == "av1s" and frame.av1s.frames:
             return frame.av1s.frames[0].key
         else:
             return False
 
-    async def capture_keyframe(self, timeout: float = 10.0) -> Optional[message_pb2.VideoFrame]:
+    async def capture_keyframe(
+        self, timeout: float = 10.0
+    ) -> Optional[message_pb2.VideoFrame]:
         """Wait for and capture a keyframe from the peer.
 
         Keyframes are complete frames that can be decoded without reference frames.
@@ -904,7 +967,7 @@ class RustDeskIDClient:
             if self._video_frames:
                 frame = self._video_frames[-1]
                 if self.is_keyframe(frame):
-                    frame_type = frame.WhichOneof('union')
+                    frame_type = frame.WhichOneof("union")
                     logger.info(f"Captured keyframe: type={frame_type}")
                     return frame
 
@@ -955,13 +1018,19 @@ class RustDeskIDClient:
         Returns:
             True if authenticated, False otherwise
         """
-        return (
-            self._connection_info is not None
-            and self._connection_info.authenticated
-        )
+        return self._connection_info is not None and self._connection_info.authenticated
 
     async def close(self) -> None:
         """Close connection to the peer."""
+        # Cancel keepalive task
+        if self._keepalive_task:
+            self._keepalive_task.cancel()
+            try:
+                await self._keepalive_task
+            except asyncio.CancelledError:
+                pass
+            self._keepalive_task = None
+
         # Cancel message handler
         if self._message_handler_task:
             self._message_handler_task.cancel()
@@ -979,6 +1048,42 @@ class RustDeskIDClient:
 
         self._connection_info = None
         logger.info("Connection closed")
+
+    async def _keepalive_loop(self) -> None:
+        """Send periodic heartbeat messages to prevent connection timeout.
+
+        RustDesk uses TestDelay messages as heartbeats to keep the connection alive.
+        This is especially important for relay connections which may timeout quickly.
+        """
+        import time
+
+        logger.info(f"Starting keepalive loop (interval: {self._keepalive_interval}s)")
+
+        while True:
+            try:
+                await asyncio.sleep(self._keepalive_interval)
+
+                # Send TestDelay message (RustDesk's heartbeat)
+                test_delay = message_pb2.TestDelay()
+                test_delay.time = int(
+                    time.time() * 1000
+                )  # Current time in milliseconds
+                test_delay.from_client = True
+                test_delay.last_delay = 0
+
+                msg = message_pb2.Message()
+                msg.test_delay.CopyFrom(test_delay)
+
+                await self._send_message(msg)
+                logger.debug("Keepalive heartbeat sent")
+
+            except asyncio.CancelledError:
+                logger.debug("Keepalive loop cancelled")
+                break
+            except Exception as e:
+                logger.warning(f"Keepalive failed: {e}")
+                # Connection may be lost, don't crash the loop
+                break
 
     async def __aenter__(self):
         """Async context manager entry."""

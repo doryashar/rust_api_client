@@ -73,21 +73,27 @@ class TestMouseController:
 
     @pytest.mark.asyncio
     async def test_click_left(self, mouse_controller, mock_send) -> None:
-        """Test left click."""
+        """Test left click.
+
+        The mask encodes both button AND event type:
+        - Bits 0-4: button value (1=left, 2=right, 4=middle)
+        - Bit 8 (0x100): DOWN event
+        - Bit 9 (0x200): UP event
+        """
         await mouse_controller.click(MouseButton.LEFT)
 
         # Should send two events: down and up
         assert mock_send.call_count == 2
 
-        # First call is button down
+        # First call is button down: mask = 1 | 0x100 = 0x101
         event1 = mock_send.call_args_list[0][0][0]
         assert event1.event_type == MouseEventType.DOWN.value
-        assert event1.mask == MouseButton.LEFT.value
+        assert event1.mask == MouseButton.LEFT.value | 0x100
 
-        # Second call is button up
+        # Second call is button up: mask = 1 | 0x200 = 0x201
         event2 = mock_send.call_args_list[1][0][0]
         assert event2.event_type == MouseEventType.UP.value
-        assert event2.mask == MouseButton.LEFT.value
+        assert event2.mask == MouseButton.LEFT.value | 0x200
 
     @pytest.mark.asyncio
     async def test_click_right(self, mouse_controller, mock_send) -> None:
@@ -96,9 +102,9 @@ class TestMouseController:
 
         assert mock_send.call_count == 2
 
-        # Check button is right
+        # Check button down: mask = 2 | 0x100 = 0x102
         event1 = mock_send.call_args_list[0][0][0]
-        assert event1.mask == MouseButton.RIGHT.value
+        assert event1.mask == MouseButton.RIGHT.value | 0x100
 
     @pytest.mark.asyncio
     async def test_double_click(self, mouse_controller, mock_send) -> None:
@@ -155,13 +161,18 @@ class TestMouseController:
 
     @pytest.mark.asyncio
     async def test_scroll(self, mouse_controller, mock_send) -> None:
-        """Test scrolling."""
+        """Test scrolling.
+
+        For WHEEL events, the scroll delta is encoded in the mask as a scaled value.
+        The delta is scaled by 120 (standard scroll unit).
+        """
         await mouse_controller.scroll(5)
 
         assert mock_send.called
         event = mock_send.call_args[0][0]
         assert event.event_type == MouseEventType.WHEEL.value
-        assert event.wheel == 5
+        # Scroll delta is scaled by 120 and encoded in mask
+        assert event.mask == 5 * 120
 
     @pytest.mark.asyncio
     async def test_scroll_up(self, mouse_controller, mock_send) -> None:
@@ -170,7 +181,7 @@ class TestMouseController:
 
         assert mock_send.called
         event = mock_send.call_args[0][0]
-        assert event.wheel == 3
+        assert event.mask == 3 * 120
 
     @pytest.mark.asyncio
     async def test_scroll_down(self, mouse_controller, mock_send) -> None:
@@ -179,7 +190,10 @@ class TestMouseController:
 
         assert mock_send.called
         event = mock_send.call_args[0][0]
-        assert event.wheel == -3
+        # Negative delta for scroll down, scaled by 120
+        # Note: 16-bit mask, so we check lower 16 bits
+        expected = (-3 * 120) & 0xFFFF
+        assert event.mask == expected
 
     @pytest.mark.asyncio
     async def test_middle_click(self, mouse_controller, mock_send) -> None:
@@ -188,8 +202,9 @@ class TestMouseController:
 
         assert mock_send.call_count == 2
 
+        # Middle button down: mask = 3 | 0x100 = 0x103
         event1 = mock_send.call_args_list[0][0][0]
-        assert event1.mask == MouseButton.MIDDLE.value
+        assert event1.mask == MouseButton.MIDDLE.value | 0x100
 
     @pytest.mark.asyncio
     async def test_release_all(self, mouse_controller, mock_send) -> None:

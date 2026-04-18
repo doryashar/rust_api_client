@@ -228,15 +228,14 @@ class KeyboardController:
 
         # Already a proper key name (case-insensitive check against protocol)
         from rustdesk_client.protocol import KEY_MAP
+
         for key_val, key_name in KEY_MAP.items():
             if key_name.lower() == key_lower:
                 return key_name
 
         return None
 
-    async def press_with_modifier(
-        self, modifier: str, key: str
-    ) -> None:
+    async def press_with_modifier(self, modifier: str, key: str) -> None:
         """Press a key while holding a modifier key.
 
         Args:
@@ -336,7 +335,7 @@ class KeyboardController:
         Example:
             >>> await keyboard.arrow_up()
         """
-        await self.click("Up")
+        await self.click("UpArrow")
 
     async def arrow_down(self) -> None:
         """Press the Down arrow key.
@@ -344,7 +343,7 @@ class KeyboardController:
         Example:
             >>> await keyboard.arrow_down()
         """
-        await self.click("Down")
+        await self.click("DownArrow")
 
     async def arrow_left(self) -> None:
         """Press the Left arrow key.
@@ -352,7 +351,7 @@ class KeyboardController:
         Example:
             >>> await keyboard.arrow_left()
         """
-        await self.click("Left")
+        await self.click("LeftArrow")
 
     async def arrow_right(self) -> None:
         """Press the Right arrow key.
@@ -360,7 +359,7 @@ class KeyboardController:
         Example:
             >>> await keyboard.arrow_right()
         """
-        await self.click("Right")
+        await self.click("RightArrow")
 
     async def press_function_key(self, number: int) -> None:
         """Press a function key (F1-F12).

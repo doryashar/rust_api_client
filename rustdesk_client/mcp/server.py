@@ -39,6 +39,92 @@ _connection_type: Optional[str] = None  # "ip" or "id"
 # Global address book instance
 _address_book: Optional[AddressBook] = None
 
+# Persistent VP9 decoder for screen capture
+_vp9_decoder = None
+_last_decoded_frame = None
+
+
+class VP9Decoder:
+    """Persistent VP9 decoder that maintains state across frames.
+
+    VP9 is a streaming codec that uses inter-frame compression.
+    This class maintains a decoder context to properly decode
+    P-frames that depend on previous I-frames.
+    """
+
+    def __init__(self):
+        self._codec = None
+        self._last_frame = None
+        self._frame_count = 0
+
+    def _ensure_codec(self):
+        """Ensure the codec context is initialized."""
+        if self._codec is None:
+            import av
+            self._codec = av.CodecContext.create('libvpx-vp9', 'r')
+
+    def reset(self):
+        """Reset the decoder state (e.g., on reconnection)."""
+        self._codec = None
+        self._last_frame = None
+        self._frame_count = 0
+
+    def decode_frames(self, frame_data_list: list[bytes]):
+        """Decode a list of VP9 frame data.
+
+        Args:
+            frame_data_list: List of raw VP9 frame data bytes
+
+        Returns:
+            The most recent successfully decoded frame, or None
+        """
+        import av
+
+        self._ensure_codec()
+
+        for frame_data in frame_data_list:
+            if not frame_data:
+                continue
+
+            try:
+                packet = av.Packet(frame_data)
+                for decoded in self._codec.decode(packet):
+                    if decoded.width > 0 and decoded.height > 0:
+                        self._last_frame = decoded
+                        self._frame_count += 1
+            except Exception:
+                # Some frames may fail to decode (e.g., corrupted data)
+                # Continue trying other frames
+                continue
+
+        return self._last_frame
+
+    @property
+    def has_frame(self) -> bool:
+        """Check if we have a decoded frame available."""
+        return self._last_frame is not None
+
+    @property
+    def frame_count(self) -> int:
+        """Get the total number of successfully decoded frames."""
+        return self._frame_count
+
+
+def _get_vp9_decoder() -> VP9Decoder:
+    """Get or create the global VP9 decoder instance."""
+    global _vp9_decoder
+    if _vp9_decoder is None:
+        _vp9_decoder = VP9Decoder()
+    return _vp9_decoder
+
+
+def _reset_vp9_decoder():
+    """Reset the VP9 decoder (call on disconnect)."""
+    global _vp9_decoder
+    if _vp9_decoder is not None:
+        _vp9_decoder.reset()
+        _vp9_decoder = None
+
 
 def _get_address_book() -> AddressBook:
     """Get or create the global address book instance."""
@@ -161,6 +247,8 @@ async def disconnect() -> str:
         conn_type = _connection_type
         _active_client = None
         _connection_type = None
+        # Reset VP9 decoder on disconnect
+        _reset_vp9_decoder()
         return f"Disconnected ({conn_type} connection closed)"
     except Exception as e:
         return f"Error during disconnect: {e}"
@@ -985,77 +1073,47 @@ async def screen_capture_to_file(
             # For ID-based connections, use capture_screen and decode VP9 frames
             import os
             from PIL import Image
-            import av
-            import numpy as np
 
-            # Get display dimensions from peer info if available
-            capture_width = width if width > 0 else 1920
-            capture_height = height if height > 0 else 1080
-            if _active_client._peer_info and _active_client._peer_info.displays:
-                for display in _active_client._peer_info.displays:
-                    if display.width > 0 and display.height > 0:
-                        capture_width = display.width
-                        capture_height = display.height
-                        break
+            # Wait briefly for new frames to arrive
+            await asyncio.sleep(0.5)
 
-            # Collect multiple frames to handle inter-frame compression
-            await asyncio.sleep(2)  # Collect frames for 2 seconds
+            # Get all available video frames
             all_frames = _active_client._video_frames
 
             if not all_frames:
                 return "Failed to capture screen: No frames received from peer"
 
-            # Get all VP9 frames for decoding
+            # Extract VP9 frame data
             all_vp9_data = []
-            frame_type = None
             for f in all_frames:
-                ft = f.WhichOneof('union')
-                if ft:
-                    frame_type = ft
-                    data = _active_client.get_raw_frame_data(f)
-                    if data:
-                        all_vp9_data.append(data)
+                data = _active_client.get_raw_frame_data(f)
+                if data:
+                    all_vp9_data.append(data)
 
             if not all_vp9_data:
                 return "Failed to capture screen: No decodable frames found"
 
-            # Decode VP9 frames as a stream
-            try:
-                codec = av.CodecContext.create('libvpx-vp9', 'r')
-                decoded_frame = None
+            # Use persistent VP9 decoder to handle inter-frame compression
+            decoder = _get_vp9_decoder()
+            decoded_frame = decoder.decode_frames(all_vp9_data)
 
-                for i, frame_data in enumerate(all_vp9_data):
-                    try:
-                        packet = av.Packet(frame_data)
-                        for f in codec.decode(packet):
-                            if f.width > 0 and f.height > 0:
-                                decoded_frame = f
-                                break
-                    except Exception:
-                        continue
+            if decoded_frame is None:
+                return "Failed to capture screen: Could not decode VP9 frames (waiting for keyframe)"
 
-                    if decoded_frame is not None:
-                        break
+            # Convert to RGB and save
+            rgb_frame = decoded_frame.to_ndarray(format='rgb24')
+            img = Image.fromarray(rgb_frame)
 
-                if decoded_frame is None:
-                    return "Failed to capture screen: Could not decode VP9 frames"
+            # Determine format from filename
+            ext = os.path.splitext(filename)[1].lower()
+            if ext in ['.jpg', '.jpeg']:
+                img.save(filename, 'JPEG', quality=quality if quality > 0 else 95)
+            elif ext == '.png':
+                img.save(filename, 'PNG')
+            else:
+                img.save(filename, 'PNG')
 
-                # Convert to RGB and save
-                rgb_frame = decoded_frame.to_ndarray(format='rgb24')
-                img = Image.fromarray(rgb_frame)
-
-                # Determine format from filename
-                ext = os.path.splitext(filename)[1].lower()
-                if ext in ['.jpg', '.jpeg']:
-                    img.save(filename, 'JPEG', quality=quality if quality > 0 else 95)
-                elif ext == '.png':
-                    img.save(filename, 'PNG')
-                else:
-                    img.save(filename, 'PNG')
-
-                return f"Screenshot saved to {filename} ({img.width}x{img.height})"
-            except Exception as decode_error:
-                return f"Failed to capture screen: VP9 decoding failed - {decode_error}"
+            return f"Screenshot saved to {filename} ({img.width}x{img.height})"
         else:
             # For IP-based connections, use the screen controller
             await _active_client.screen.capture_to_file(
@@ -1103,21 +1161,11 @@ async def screen_capture(
         if _connection_type == "id":
             # For ID-based connections, use capture_screen and decode VP9 frames
             from PIL import Image
-            import av
-            import numpy as np
 
-            # Get display dimensions from peer info if available
-            capture_width = width if width > 0 else 1920
-            capture_height = height if height > 0 else 1080
-            if _active_client._peer_info and _active_client._peer_info.displays:
-                for display in _active_client._peer_info.displays:
-                    if display.width > 0 and display.height > 0:
-                        capture_width = display.width
-                        capture_height = display.height
-                        break
+            # Wait briefly for new frames to arrive
+            await asyncio.sleep(0.5)
 
-            # Collect multiple frames to handle inter-frame compression
-            await asyncio.sleep(2)  # Collect frames for 2 seconds
+            # Get all available video frames
             all_frames = _active_client._video_frames
 
             if not all_frames:
@@ -1126,14 +1174,12 @@ async def screen_capture(
                     "error": "No frames received from peer"
                 })
 
-            # Get all VP9 frames for decoding
+            # Extract VP9 frame data
             all_vp9_data = []
             for f in all_frames:
-                ft = f.WhichOneof('union')
-                if ft:
-                    data = _active_client.get_raw_frame_data(f)
-                    if data:
-                        all_vp9_data.append(data)
+                data = _active_client.get_raw_frame_data(f)
+                if data:
+                    all_vp9_data.append(data)
 
             if not all_vp9_data:
                 return json.dumps({
@@ -1141,65 +1187,45 @@ async def screen_capture(
                     "error": "No decodable frames found"
                 })
 
-            # Decode VP9 frames as a stream
-            try:
-                codec = av.CodecContext.create('libvpx-vp9', 'r')
-                decoded_frame = None
+            # Use persistent VP9 decoder to handle inter-frame compression
+            decoder = _get_vp9_decoder()
+            decoded_frame = decoder.decode_frames(all_vp9_data)
 
-                for frame_data in all_vp9_data:
-                    try:
-                        packet = av.Packet(frame_data)
-                        for f in codec.decode(packet):
-                            if f.width > 0 and f.height > 0:
-                                decoded_frame = f
-                                break
-                    except Exception:
-                        continue
-
-                    if decoded_frame is not None:
-                        break
-
-                if decoded_frame is None:
-                    return json.dumps({
-                        "success": False,
-                        "error": "Could not decode VP9 frames"
-                    })
-
-                # Convert to RGB
-                rgb_frame = decoded_frame.to_ndarray(format='rgb24')
-                img = Image.fromarray(rgb_frame)
-
-                # Encode to bytes
-                buffer = io.BytesIO()
-                fmt_lower = image_format.lower()
-                if fmt_lower in ['jpg', 'jpeg']:
-                    img.save(buffer, format='JPEG', quality=quality)
-                    mime_type = "image/jpeg"
-                elif fmt_lower == 'png':
-                    img.save(buffer, format='PNG')
-                    mime_type = "image/png"
-                else:
-                    img.save(buffer, format='JPEG', quality=quality)
-                    mime_type = "image/jpeg"
-
-                image_bytes = buffer.getvalue()
-                base64_data = base64.b64encode(image_bytes).decode('utf-8')
-
-                return json.dumps({
-                    "success": True,
-                    "data": base64_data,
-                    "mime_type": mime_type,
-                    "width": img.width,
-                    "height": img.height,
-                    "size_bytes": len(image_bytes),
-                    "format": image_format
-                })
-
-            except Exception as decode_error:
+            if decoded_frame is None:
                 return json.dumps({
                     "success": False,
-                    "error": f"VP9 decoding failed: {decode_error}"
+                    "error": "Could not decode VP9 frames (waiting for keyframe)"
                 })
+
+            # Convert to RGB
+            rgb_frame = decoded_frame.to_ndarray(format='rgb24')
+            img = Image.fromarray(rgb_frame)
+
+            # Encode to bytes
+            buffer = io.BytesIO()
+            fmt_lower = image_format.lower()
+            if fmt_lower in ['jpg', 'jpeg']:
+                img.save(buffer, format='JPEG', quality=quality)
+                mime_type = "image/jpeg"
+            elif fmt_lower == 'png':
+                img.save(buffer, format='PNG')
+                mime_type = "image/png"
+            else:
+                img.save(buffer, format='JPEG', quality=quality)
+                mime_type = "image/jpeg"
+
+            image_bytes = buffer.getvalue()
+            base64_data = base64.b64encode(image_bytes).decode('utf-8')
+
+            return json.dumps({
+                "success": True,
+                "data": base64_data,
+                "mime_type": mime_type,
+                "width": img.width,
+                "height": img.height,
+                "size_bytes": len(image_bytes),
+                "format": image_format
+            })
         else:
             # For IP-based connections, capture to bytes buffer
             from PIL import Image
